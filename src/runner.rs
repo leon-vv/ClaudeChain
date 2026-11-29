@@ -1,6 +1,6 @@
 //! Runs one agent as a `claude -p` child process speaking stream-json on
-//! stdin and stdout, or as a `codex exec --json` process whose events are
-//! translated to the same shapes (see `codex`).
+//! stdin and stdout, or as a `codex exec --json` or `agy` process whose
+//! events are translated to the same shapes (see `codex` and `antigravity`).
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -13,6 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::antigravity;
 use crate::codex;
 use crate::reaper;
 
@@ -25,9 +26,41 @@ pub struct RunSpec {
     pub stderr_path: PathBuf,
     /// Set to the child's process id once it has started.
     pub pid: Arc<AtomicU32>,
-    /// Set for Codex runs: the prompt goes to stdin as plain text, stdin is
-    /// then closed, and the events are translated.
-    pub codex: Option<codex::Translator>,
+    /// Which CLI runs, and how its stdin and stdout are spoken.
+    pub backend: Backend,
+}
+
+/// The agent CLI of a run.
+pub enum Backend {
+    /// Claude stream-json in and out.
+    Claude,
+    /// The prompt goes to stdin as plain text, stdin is then closed, and the
+    /// events are translated.
+    Codex(codex::Translator),
+    /// `agy` stream-json in (its own message shape, so human messages can be
+    /// sent during a run) and out; the events are translated.
+    Antigravity(antigravity::Translator),
+}
+
+impl Backend {
+    /// The stdin line for a user message, or None when the CLI takes no
+    /// messages on stdin.
+    fn user_line(&self, text: &str) -> Option<String> {
+        match self {
+            Backend::Claude => Some(user_message(text)),
+            Backend::Codex(_) => None,
+            Backend::Antigravity(_) => Some(antigravity::user_message(text)),
+        }
+    }
+
+    /// The Claude-shaped events for one event of a translated CLI (none for Claude).
+    fn translate(&mut self, ev: &Value) -> Vec<Value> {
+        match self {
+            Backend::Claude => vec![],
+            Backend::Codex(t) => t.translate(ev),
+            Backend::Antigravity(t) => t.translate(ev),
+        }
+    }
 }
 
 /// Handle the orchestrator keeps for a running agent.
@@ -69,7 +102,7 @@ pub(crate) fn scrub_env(cmd: &mut Command) {
         if k.starts_with("ANTHROPIC_")
             || k == "CLAUDECODE"
             || k.starts_with("CLAUDE_CODE_")
-            || matches!(&*k, "OPENAI_API_KEY" | "OPENAI_BASE_URL" | "CODEX_API_KEY")
+            || matches!(&*k, "OPENAI_API_KEY" | "OPENAI_BASE_URL" | "CODEX_API_KEY" | "GEMINI_API_KEY" | "GOOGLE_API_KEY")
             || from_cargo_run(&k)
         {
             cmd.env_remove(&key);
@@ -152,17 +185,19 @@ pub async fn run(
         on_event(value);
     };
 
-    let mut translator = spec.codex;
+    let mut backend = spec.backend;
+    let is_codex = matches!(backend, Backend::Codex(_));
     if let Some(w) = stdin.as_mut() {
-        if translator.is_some() {
-            w.write_all(spec.initial_prompt.as_bytes()).await?;
-        } else {
-            w.write_all(user_message(&spec.initial_prompt).as_bytes()).await?;
-            w.write_all(b"\n").await?;
+        match backend.user_line(&spec.initial_prompt) {
+            Some(line) => {
+                w.write_all(line.as_bytes()).await?;
+                w.write_all(b"\n").await?;
+            }
+            None => w.write_all(spec.initial_prompt.as_bytes()).await?,
         }
         w.flush().await?;
     }
-    if translator.is_some() {
+    if is_codex {
         // Codex reads the prompt until EOF and takes no further input.
         stdin = None;
     }
@@ -175,12 +210,10 @@ pub async fn run(
                 let Some(line) = line? else { break };
                 let value: Value = serde_json::from_str(&line)
                     .unwrap_or_else(|_| local_event("raw_output", &line));
-                // Codex events are logged raw, followed by their translation.
+                // Codex and agy events are logged raw, followed by their translation.
                 let mut batch = vec![(line, value)];
-                if let Some(t) = translator.as_mut() {
-                    let translated = t.translate(&batch[0].1);
-                    batch.extend(translated.into_iter().map(|ev| (ev.to_string(), ev)));
-                }
+                let translated = backend.translate(&batch[0].1);
+                batch.extend(translated.into_iter().map(|ev| (ev.to_string(), ev)));
                 for (line, value) in batch {
                     if result.session_id.is_none()
                         && let Some(id) = value.get("session_id").and_then(Value::as_str) {
@@ -201,7 +234,7 @@ pub async fn run(
                 match msg {
                     Some(text) => {
                         let Some(w) = stdin.as_mut() else {
-                            let why = if translator.is_some() {
+                            let why = if is_codex {
                                 "Codex can't take messages during a run"
                             } else {
                                 "The agent already finished its turn"
@@ -212,7 +245,7 @@ pub async fn run(
                             result.undelivered.push(text);
                             continue;
                         };
-                        let line = user_message(&format!("Message from the human supervising this pipeline:\n\n{text}"));
+                        let Some(line) = backend.user_line(&format!("Message from the human supervising this pipeline:\n\n{text}")) else { continue };
                         if w.write_all(format!("{line}\n").as_bytes()).await.is_ok() {
                             let _ = w.flush().await;
                             let ev = local_event("human_message", &text);

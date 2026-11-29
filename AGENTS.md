@@ -10,7 +10,8 @@ ClaudeChain is a single Rust binary (axum + tokio) that serves a local web UI at
 http://127.0.0.1:7878. It runs work items (GitHub issues or plain-text tasks)
 through a configurable pipeline of agent steps. Each step run is a separate
 agent process in a git worktree for that item: `claude -p` for Claude models,
-or `codex exec --json` for OpenAI models (`config::is_codex_model`). Agents
+`codex exec --json` for OpenAI models, or `agy` (Antigravity) for Gemini and
+`agy:<model>` models (`config::provider`). Agents
 communicate only through files; each run ends by writing a message file and a
 `transition.json` that tells the orchestrator where the item goes next.
 
@@ -39,12 +40,14 @@ src/
   main.rs          CLI args (clap), starts Workspace and the web server
   workspace.rs     open repositories and their pipelines (one App per data dir)
   orchestrator.rs  App: owns pipeline, items and running agents; the scheduler
-                   loop, transitions, builds the `claude` / `codex` command line
+                   loop, transitions, builds the `claude` / `codex` / `agy` command line
   runner.rs        runs one agent: spawns the CLI, stream-json in/out, writes
                    events.jsonl, strips environment variables
   codex.rs         Codex support: `codex exec` arguments, translation of Codex
                    events into Claude stream-json, OpenAI prices, Codex plan
                    limits read from ~/.codex/sessions
+  antigravity.rs   Antigravity support: `agy` arguments and stream-json input,
+                   translation of `agy` events into Claude stream-json
   reaper.rs        kills every process an agent started (Linux, via /proc)
   store.rs         on-disk types (Item, Run, Transition, ...) and atomic writes
   config.rs        pipeline.toml (Pipeline, Step), prompts, export/import bundle
@@ -122,10 +125,11 @@ Changes in these areas need extra care. Don't weaken them without being asked to
   never let a GET handler change state. `/mcp` goes through the same guard.
 - **Agent environment (`runner::scrub_env`).** The runner removes
   `ANTHROPIC_*`, `CLAUDECODE`, `CLAUDE_CODE_*`, `OPENAI_API_KEY`,
-  `OPENAI_BASE_URL`, `CODEX_API_KEY` and the variables that `cargo run` and
+  `OPENAI_BASE_URL`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY` and the variables that `cargo run` and
   rustup set. Agents use the CLI's own login and the worktree's own toolchain.
   The user's personal MCP servers and plugins are not loaded:
-  `--strict-mcp-config` for Claude, `--ignore-user-config` for Codex.
+  `--strict-mcp-config` for Claude, `--ignore-user-config` for Codex. `agy`
+  has no such option, so its own MCP servers and plugins do load.
 - **Process cleanup (`src/reaper.rs`).** Every agent gets a marker environment
   variable, and all processes that carry it are killed when the run ends. New
   ways of spawning agents must keep the marker and the reaper.
@@ -140,15 +144,18 @@ Changes in these areas need extra care. Don't weaken them without being asked to
 - **Git.** Item branches are `claudechain/<id>` (or `claudechain/<folder>-<id>`
   for pipelines other than the first) and start from the local main branch,
   not from HEAD (`git::ensure_worktree`).
-- **Two agent backends.** Everything above the runner (transcripts, token
-  meter, UI) works on Claude stream-json events. `codex::Translator` turns
-  Codex events into that shape, and the raw events are kept next to them in
-  events.jsonl. A feature that depends on agent events or CLI flags must work
-  for both, or handle Codex explicitly. How Codex differs: it has no per-tool
+- **Three agent backends.** Everything above the runner (transcripts, token
+  meter, UI) works on Claude stream-json events. `codex::Translator` and
+  `antigravity::Translator` turn Codex and `agy` events into that shape, and
+  the raw events are kept next to them in events.jsonl (`runner::Backend`).
+  A feature that depends on agent events or CLI flags must work for all of
+  them, or handle Codex and Antigravity explicitly. How Codex differs: it has no per-tool
   allow list (the step's permission mode picks a sandbox, `codex::sandbox`),
   it can't take messages mid-run (they are kept for the next run), and it
   reports no cost (estimated from `codex::price`). When you add an OpenAI
-  model to `defaults/pipeline.toml`, add its price there too.
+  model to `defaults/pipeline.toml`, add its price there too. How Antigravity
+  differs: no per-tool allow list (`antigravity::mode_args`), no system prompt
+  flag (it is put in front of the first message), and no cost.
 - **Transition protocol.** The JSON shape of `transition.json` and the rules in
   `defaults/prompts/general.md` are a contract with every agent prompt. If you
   change one, update the other.
@@ -167,8 +174,9 @@ built-in prompt needs an entry in the `include_str!` table in `src/config.rs`.
 - Tests are inline `#[cfg(test)] mod tests` blocks in the module they test.
   Add tests next to the code you change.
 - Git tests create throwaway repositories in a temp directory. Tests must not
-  call the real `claude`, `codex` or `gh` CLIs or touch the network. Codex
-  event translation is tested on recorded JSON events in `codex::tests`.
+  call the real `claude`, `codex`, `agy` or `gh` CLIs or touch the network. Codex
+  event translation is tested on recorded JSON events in `codex::tests`, and
+  `agy` event translation in `antigravity::tests`.
 - For UI changes, `cargo test` is not enough. Run the server
   (`cargo run -- --port 7879` if 7878 is in use), open it in a browser, and
   check the change. Look at the browser console for errors.

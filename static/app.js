@@ -843,7 +843,7 @@ function appendTranscriptEvent(ev, initial = false) {
     case "assistant":
       for (const block of ev.message?.content || []) {
         if (block.type === "text" && block.text?.trim()) {
-          add(h("div", { class: "ev assistant" }, h("div", { class: "who" }, ev.source === "codex" ? "Codex" : "Claude"), h("div", { class: "body" }, block.text)));
+          add(h("div", { class: "ev assistant" }, h("div", { class: "who" }, ev.source === "codex" ? "Codex" : ev.source === "antigravity" ? "Antigravity" : "Claude"), h("div", { class: "body" }, block.text)));
         } else if (block.type === "thinking" && block.thinking?.trim()) {
           add(h("details", { class: "fold ev" }, h("summary", {}, "thinking"), h("pre", {}, block.thinking)));
         } else if (block.type === "tool_use") {
@@ -907,7 +907,7 @@ function renderInput(body, d) {
   body.append(
     kv([
       ["Model", i.model],
-      ["Runs on", i.provider === "codex" ? "Codex CLI" : i.provider && "Claude Code"],
+      ["Runs on", i.provider === "codex" ? "Codex CLI" : i.provider === "antigravity" ? "Antigravity CLI" : i.provider && "Claude Code"],
       ["Effort", i.effort],
       ["Step", stepName(i.step)],
       ["Tools", (i.tools || []).join(", ")],
@@ -1275,16 +1275,18 @@ function presetPicker(onPick) {
 
 // Small modal on top of the pipeline dialog: the user describes a pipeline and picks a
 // model; Claude returns the steps (with a prompt each). Calls onDone(generated).
-// Same rule as config::is_codex_model: OpenAI models run through the Codex CLI.
-function isCodexModel(m) {
+// Same rule as config::provider: Gemini and agy:* models run through the
+// Antigravity CLI, OpenAI models through the Codex CLI, the rest on Claude Code.
+function isClaudeModel(m) {
   const s = m.trim().toLowerCase();
-  return s.startsWith("gpt") || s.includes("codex") || /^o\d/.test(s);
+  if (s.startsWith("agy:") || s.startsWith("gemini")) return false;
+  return !(s.startsWith("gpt") || s.includes("codex") || /^o\d/.test(s));
 }
 
 function generatorDialog(models, onDone) {
   const ta = h("textarea", { rows: 5, placeholder: "e.g. Create an electronics pipeline: requirements, schematic design, part selection, PCB layout review and ordering after my approval" });
   // Generation runs on Claude Code, so only Claude models are offered.
-  const filtered = models.filter((m) => !isCodexModel(m));
+  const filtered = models.filter(isClaudeModel);
   const choices = filtered.length ? filtered : models;
   const preferred = choices.find((m) => m.includes("opus")) ?? choices[0];
   const sel = h("select", {}, choices.map((m) => h("option", { value: m, selected: m === preferred }, m)));

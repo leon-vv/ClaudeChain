@@ -26,6 +26,7 @@ use crate::sysmon::Monitor;
 pub struct Workspace {
     claude: String,
     codex: String,
+    agy: String,
     pub events: broadcast::Sender<Envelope>,
     /// Open repositories by id.
     apps: RwLock<BTreeMap<String, Arc<App>>>,
@@ -157,11 +158,12 @@ pub fn repo_id(repo: &Path, data: &Path) -> String {
 }
 
 impl Workspace {
-    pub fn new(claude: String, codex: String) -> Arc<Self> {
+    pub fn new(claude: String, codex: String, agy: String) -> Arc<Self> {
         let (events, _) = broadcast::channel(4096);
         Arc::new(Self {
             claude,
             codex,
+            agy,
             events,
             apps: RwLock::new(BTreeMap::new()),
             default: RwLock::new(None),
@@ -388,7 +390,7 @@ impl Workspace {
         if let Some(old) = &existing {
             old.close()?;
         }
-        let app = App::new(id.clone(), layout, self.claude.clone(), self.codex.clone(), self.events.clone(), self.account.clone())?;
+        let app = App::new(id.clone(), layout, self.claude.clone(), self.codex.clone(), self.agy.clone(), self.events.clone(), self.account.clone())?;
         tokio::spawn(app.clone().scheduler());
         self.apps.write().unwrap().insert(id.clone(), app);
         tracing::info!("opened repo {} (data {}, main branch {main}, id {id})", repo.display(), data.display());

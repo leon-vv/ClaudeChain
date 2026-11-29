@@ -8,7 +8,9 @@
 max_iterations = 6
 
 # OpenAI models (gpt-*, o3, ...) run through the Codex CLI instead of Claude Code.
-models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"]
+# Gemini models (gemini-*) run through the Antigravity CLI (`agy`); so does any
+# model written as "agy:<model>", e.g. "agy:claude-sonnet-4-6".
+models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna", "gemini-4-hydrogen-high", "gemini-3.8-flash-medium"]
 
 [[step]]
 id = "triage"

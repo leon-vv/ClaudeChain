@@ -137,7 +137,7 @@ pub async fn generate(claude: &str, cwd: &Path, model: &str, request: &str, mode
     if model.trim().is_empty() {
         bail!("choose a model");
     }
-    if crate::config::is_codex_model(model) {
+    if crate::config::provider(model) != crate::config::Provider::Claude {
         bail!("pipeline generation runs on Claude: choose a Claude model");
     }
     let system = system_prompt(models);
