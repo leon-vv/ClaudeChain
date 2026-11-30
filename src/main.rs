@@ -1,4 +1,5 @@
 mod account;
+mod antigravity;
 mod codex;
 mod config;
 mod generate;
@@ -19,7 +20,7 @@ use clap::Parser;
 
 use crate::workspace::Workspace;
 
-/// Web UI that runs GitHub issues through a pipeline of Claude (and Codex) agents.
+/// Web UI that runs GitHub issues through a pipeline of Claude (and Codex or Antigravity) agents.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
@@ -41,6 +42,9 @@ struct Args {
     /// The Codex CLI to run agents on OpenAI models (gpt-*, o*, *codex*) with.
     #[arg(long, default_value = "codex")]
     codex: String,
+    /// The Antigravity CLI to run agents on Gemini (gemini-*) and agy:* models with.
+    #[arg(long, default_value = "agy")]
+    agy: String,
 }
 
 #[tokio::main]
@@ -52,7 +56,7 @@ async fn main() -> Result<()> {
         .init();
     let args = Args::parse();
 
-    let ws = Workspace::new(args.claude, args.codex);
+    let ws = Workspace::new(args.claude, args.codex, args.agy);
     tokio::spawn(ws.clone().monitor_loop());
     let initial = match args.repo {
         Some(repo) => Some((repo, args.data)),

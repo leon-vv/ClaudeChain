@@ -118,22 +118,62 @@ fn default_models() -> Vec<String> {
         "gpt-6.2-sol",
         "gpt-6.2-astra",
         "gpt-6-luna",
+        "gemini-4-hydrogen-high",
+        "gemini-3.8-flash-medium",
     ]
         .map(String::from)
         .to_vec()
 }
 
-/// Whether `model` is an OpenAI model, run with the Codex CLI instead of
-/// Claude Code: gpt-*, o<digit>* (o3, o4-mini) and anything with "codex".
-pub fn is_codex_model(model: &str) -> bool {
-    let m = model.trim().to_ascii_lowercase();
-    m.starts_with("gpt")
-        || m.contains("codex")
-        || m.strip_prefix('o').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+/// Which CLI runs an agent, picked from the step's model name (`provider`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    /// Claude Code (`claude -p`).
+    Claude,
+    /// The Codex CLI (`codex exec --json`), for OpenAI models.
+    Codex,
+    /// The Antigravity CLI (`agy`), for Gemini models and `agy:<model>`.
+    Antigravity,
 }
 
-/// Accepted values for `Step::effort` (`claude --effort`, or Codex's
-/// `model_reasoning_effort` for OpenAI models).
+impl Provider {
+    /// The name recorded in a run's input.json and shown in the UI.
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Claude => "claude",
+            Provider::Codex => "codex",
+            Provider::Antigravity => "antigravity",
+        }
+    }
+}
+
+/// The CLI for `model`. `agy:<model>` runs any model Antigravity offers
+/// (including its Claude and GPT-OSS models); gemini-* runs there too.
+/// OpenAI models (see `is_codex_model`) run with Codex, the rest with Claude.
+pub fn provider(model: &str) -> Provider {
+    let m = model.trim().to_ascii_lowercase();
+    if m.starts_with(crate::antigravity::MODEL_PREFIX) || m.starts_with("gemini") {
+        Provider::Antigravity
+    } else if is_codex_model(&m) {
+        Provider::Codex
+    } else {
+        Provider::Claude
+    }
+}
+
+/// Whether `model` is an OpenAI model, run with the Codex CLI instead of
+/// Claude Code: gpt-*, o<digit>* (o3, o4-mini) and anything with "codex".
+/// `agy:` models are not (see `provider`).
+pub fn is_codex_model(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    !m.starts_with(crate::antigravity::MODEL_PREFIX)
+        && (m.starts_with("gpt")
+            || m.contains("codex")
+            || m.strip_prefix('o').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())))
+}
+
+/// Accepted values for `Step::effort` (`claude --effort`, `agy --effort`, or
+/// Codex's `model_reasoning_effort` for OpenAI models).
 pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 const DEFAULT_PIPELINE: &str = include_str!("../defaults/pipeline.toml");
@@ -365,6 +405,17 @@ mod tests {
         for m in ["claude-opus-5-5", "opus", "claude-haiku-5-5"] {
             assert!(!is_codex_model(m), "{m}");
         }
+    }
+
+    #[test]
+    fn providers_are_picked_by_model() {
+        assert_eq!(provider("claude-opus-5-5"), Provider::Claude);
+        assert_eq!(provider("gpt-6.2-sol"), Provider::Codex);
+        assert_eq!(provider("gemini-4-hydrogen-high"), Provider::Antigravity);
+        assert_eq!(provider(" Gemini-3.8-flash-low"), Provider::Antigravity);
+        assert_eq!(provider("agy:claude-sonnet-4-6"), Provider::Antigravity);
+        assert_eq!(provider("agy:gpt-oss-120b-medium"), Provider::Antigravity);
+        assert!(!is_codex_model("agy:gpt-oss-120b-medium"));
     }
 
     #[test]

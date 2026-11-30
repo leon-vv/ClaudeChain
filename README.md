@@ -6,9 +6,10 @@ agent run with its own prompt, model, thinking level, tools and worker limit.
 Agents communicate only through files, and each agent decides where the work
 goes next: forward, back to an earlier step, or to a human for review.
 
-Agents run on [Claude Code](https://claude.com/claude-code) or the
-[Codex CLI](https://github.com/openai/codex), chosen per step by model, so a
-single pipeline can mix Claude and OpenAI models.
+Agents run on [Claude Code](https://claude.com/claude-code), the
+[Codex CLI](https://github.com/openai/codex) or the Antigravity CLI (`agy`),
+chosen per step by model, so a single pipeline can mix Claude, OpenAI and
+Gemini models.
 
 ![ClaudeChain board](docs/screenshot.png)
 
@@ -28,8 +29,8 @@ into short, focused runs, which lowers cost and keeps quality predictable:
 - **Better prompt caching.** All runs of a step share the same general prompt,
   step prompt and tool set, so the start of each request is identical across
   tasks and is served from the prompt cache.
-- **Minimal tool surface.** Steps receive only the tools they need (Codex
-  steps get a sandbox instead), and your personal MCP servers are not loaded, which keeps tool definitions out of the
+- **Minimal tool surface.** Steps receive only the tools they need (Codex and
+  Antigravity steps get a sandbox instead), and your personal MCP servers are not loaded, which keeps tool definitions out of the
   context and limits what each agent can do.
 - **Bounded loops.** Steps may send work back for another iteration, but a
   per-pipeline `max_iterations` limit hands the task to a human instead of
@@ -66,6 +67,8 @@ into short, focused runs, which lowers cost and keeps quality predictable:
   - The [Codex CLI](https://github.com/openai/codex) `codex`, for steps that
     use OpenAI models (`gpt-*`, `o3`, `o4-mini`, or any model containing
     `codex`).
+  - The Antigravity CLI `agy`, for steps that use Gemini models (`gemini-*`)
+    or any model written as `agy:<model>`.
 
 Costs shown in the UI are API-equivalent estimates, not actual charges.
 
@@ -92,6 +95,7 @@ that no tab shows keep running their agents until the server stops.
 | `--host <host>`    | Address to bind to (default `127.0.0.1`)       |
 | `--claude <path>`  | Path to the `claude` CLI                       |
 | `--codex <path>`   | Path to the `codex` CLI                        |
+| `--agy <path>`     | Path to the `agy` (Antigravity) CLI            |
 
 ### OpenAI models (Codex)
 
@@ -120,6 +124,35 @@ Codex runs differ from Claude runs in a few ways:
   built-in table of OpenAI API prices (`codex::price`), with cache writes at
   the 30-minute price. Models missing from the table show no cost. Token counts
   are split into uncached input, cached input and output, as for Claude.
+- **Pipeline generation** always uses Claude.
+
+### Gemini models (Antigravity)
+
+Steps whose model starts with `gemini` (for example `gemini-4-hydrogen-high`)
+run through the Antigravity CLI (`agy --output-format stream-json`). To run any
+other model Antigravity offers, such as its Claude or GPT-OSS models, prefix it
+with `agy:`, for example `agy:claude-sonnet-4-6`; the prefix is removed before
+the model is passed to `agy`. `agy models` lists the models. `agy` must be
+installed and logged in; use `--agy <path>` if it is not on your `PATH`.
+
+Antigravity runs differ from Claude runs in a few ways:
+
+- **Permissions.** `agy` has no per-tool allow list and print mode cannot ask
+  for permission, so the step's permission mode picks its flags: `plan` runs
+  in `agy`'s plan mode, `bypassPermissions` auto-approves every tool, and every
+  other mode auto-approves tools inside `agy`'s terminal sandbox (`--sandbox`).
+  The item folder is added with `--add-dir`.
+- **System prompt.** `agy` has no system prompt option, so the general and step
+  prompts are put in front of the first message of a run, inside
+  `<system-instructions>` tags.
+- **Configuration.** `agy` has no option to skip your own settings, so MCP
+  servers and plugins you configured for `agy` are loaded. `GEMINI_API_KEY`
+  and `GOOGLE_API_KEY` are removed from the agent's environment, so `agy` uses
+  its own login.
+- **Messages.** Messages sent while an Antigravity agent runs are delivered as
+  for Claude; `agy` answers them in another turn.
+- **Cost and limits.** `agy` reports token counts but no cost, so its runs show
+  no cost. Its plan limits are not shown.
 - **Pipeline generation** always uses Claude.
 
 ## How it works
@@ -194,7 +227,9 @@ another machine, prefer an SSH tunnel (`ssh -L 7878:127.0.0.1:7878 host`) over
 Agents run with the permission mode configured per step (default `dontAsk`).
 Claude agents get only the tools granted to that step. Codex agents have no
 tool list: they run in a sandbox chosen by the permission mode, and in the
-default workspace-write sandbox they can use the network. Only import pipeline files you trust:
+default workspace-write sandbox they can use the network. Antigravity agents
+have no tool list either: they auto-approve every tool, inside `agy`'s terminal
+sandbox unless the mode is `bypassPermissions`. Only import pipeline files you trust:
 their prompts and tools determine what the agents do.
 
 ## License

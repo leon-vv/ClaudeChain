@@ -13,10 +13,11 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 
 use crate::account::Account;
+use crate::antigravity;
 use crate::codex;
-use crate::config::{self, CONFLICT_STEP, Pipeline, Step};
+use crate::config::{self, CONFLICT_STEP, Pipeline, Provider, Step};
 use crate::git;
-use crate::runner::{self, RunControl, RunSpec};
+use crate::runner::{self, Backend, RunControl, RunSpec};
 use crate::store::{self, Item, Layout, Note, PendingResume, Run, SavedStatus, Status, TokenMeter, Transition};
 
 /// Events pushed to the browser over SSE.
@@ -59,6 +60,8 @@ pub struct App {
     pub claude: String,
     /// The Codex CLI, for steps on OpenAI models.
     pub codex: String,
+    /// The Antigravity CLI, for steps on Gemini and `agy:` models.
+    pub agy: String,
     pub pipeline: RwLock<Pipeline>,
     pub items: Mutex<BTreeMap<String, Item>>,
     running: Mutex<HashMap<String, RunControl>>,
@@ -114,6 +117,7 @@ impl App {
         layout: Layout,
         claude: String,
         codex: String,
+        agy: String,
         events: broadcast::Sender<Envelope>,
         account: Arc<Account>,
     ) -> Result<Arc<Self>> {
@@ -161,6 +165,7 @@ impl App {
             layout,
             claude,
             codex,
+            agy,
             pipeline: RwLock::new(pipeline),
             items: Mutex::new(items),
             running: Mutex::new(HashMap::new()),
@@ -835,16 +840,16 @@ impl App {
             None => initial_prompt(&self.layout, &pipeline, &item, &step, n, &notes),
         };
 
-        let use_codex = config::is_codex_model(&step.model);
-        let (program, args) = if use_codex {
-            (self.codex.clone(), self.codex_args(id, &step, &system_prompt, resume_session.as_deref()))
-        } else {
-            (self.claude.clone(), self.claude_args(id, &step, &system_prompt, resume_session.as_deref()))
+        let provider = config::provider(&step.model);
+        let (program, args) = match provider {
+            Provider::Codex => (self.codex.clone(), self.codex_args(id, &step, &system_prompt, resume_session.as_deref())),
+            Provider::Antigravity => (self.agy.clone(), self.agy_args(id, &step, resume_session.as_deref())),
+            Provider::Claude => (self.claude.clone(), self.claude_args(id, &step, &system_prompt, resume_session.as_deref())),
         };
 
         let input = json!({
             "step": step.id,
-            "provider": if use_codex { "codex" } else { "claude" },
+            "provider": provider.name(),
             "model": step.model,
             "effort": step.effort,
             "tools": step.tools,
@@ -878,10 +883,20 @@ impl App {
         let spec = RunSpec {
             program,
             args,
-            codex: use_codex
-                .then(|| codex::Translator::new(&step.model, &step.permission_mode, codex::price(&step.model))),
+            backend: match provider {
+                Provider::Claude => Backend::Claude,
+                Provider::Codex => {
+                    Backend::Codex(codex::Translator::new(&step.model, &step.permission_mode, codex::price(&step.model)))
+                }
+                Provider::Antigravity => Backend::Antigravity(antigravity::Translator::new(&step.model)),
+            },
             cwd: worktree,
-            initial_prompt: prompt,
+            // `agy` has no system prompt flag: it goes in front of the prompt.
+            initial_prompt: if provider == Provider::Antigravity {
+                antigravity::initial_prompt(&system_prompt, &prompt, resume_session.is_some())
+            } else {
+                prompt
+            },
             events_path: run_dir.join("events.jsonl"),
             stderr_path: run_dir.join("stderr.log"),
             pid,
@@ -977,6 +992,22 @@ impl App {
             permission_mode: &step.permission_mode,
             system_prompt,
             writable_roots: &roots,
+            resume: resume_session,
+        })
+    }
+}
+
+impl App {
+    /// `agy` arguments. Like Codex it has no tool allow list; the permission
+    /// mode picks its mode and sandbox. The item folder is added so the agent
+    /// can write its message and transition files.
+    fn agy_args(&self, id: &str, step: &Step, resume_session: Option<&str>) -> Vec<String> {
+        let item_dir = self.layout.item_dir(id);
+        antigravity::args(&antigravity::Invocation {
+            model: &step.model,
+            effort: step.effort.as_deref(),
+            permission_mode: &step.permission_mode,
+            add_dirs: &[item_dir.as_path()],
             resume: resume_session,
         })
     }
