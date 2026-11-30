@@ -58,6 +58,41 @@ static/            index.html, app.js (board, inspector, editor), resources.js, 
 defaults/          pipeline.toml and prompts written into a new data directory
 ```
 
+## Code search with graphify
+
+[graphify](https://github.com/Graphify-Labs/graphify) can build a graph of the
+code (functions, types, calls, references) from tree-sitter alone, with no LLM.
+It is optional. If `graphify` is installed and `graphify-out/graph.json` exists,
+use it to find your way around before reading whole files. The output folder is
+gitignored. To build the graph when asked to:
+
+```bash
+GRAPHIFY_BACKEND=none graphify extract . --code-only --force
+GRAPHIFY_BACKEND=none graphify cluster-only .   # GRAPH_REPORT.md and graph.html
+```
+
+`GRAPHIFY_BACKEND=none` keeps graphify from calling `claude -p` or an API key it
+finds in the environment.
+
+Ways to search faster:
+
+- `graphify explain <symbol>` gives the definition and every caller and callee
+  with `file:line`. When a name is defined in several files (`run`, `save`) it
+  lists them; retry with `src/runner.rs::run()`.
+- `graphify path A B` shows how one function reaches another, e.g. how an HTTP
+  handler in `web.rs` ends up in `git::ensure_worktree`.
+- `graphify affected <symbol>` lists what depends on a function before you
+  change its signature.
+- Free-text `graphify query` only matches keywords, without an LLM. Seed it
+  instead: `graphify query "..." --seed <symbol> --context call`.
+- `graphify-out/GRAPH_REPORT.md` lists the most connected types (`App`, `Item`,
+  `Workspace`, ...) and the commit the graph was built from.
+
+Limits: calls inside closures are missed (e.g. `reaper::kill_all` inside
+`spawn_blocking(move || ...)`), some edges are `INFERRED` guesses, and the graph
+is a snapshot that does not contain changes made after it was built. Confirm
+with `grep` before you rename or delete anything.
+
 ## Conventions
 
 - **Match the surrounding code.** The code is not formatted with `rustfmt`
