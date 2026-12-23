@@ -85,6 +85,7 @@ pub fn router(ws: Ws, allowed_hosts: Vec<String>) -> Router {
         .route("/style.css", get(|| static_file("text/css", include_str!("../static/style.css"))))
         .route("/favicon.svg", get(|| static_file("image/svg+xml", include_str!("../static/favicon.svg"))))
         .route("/api/optimizations", get(studies).post(start_study))
+        .route("/api/optimizations/{id}/continue", post(continue_study))
         .route("/api/optimizations/{id}/{action}", post(study_action))
         .route("/api/state", get(state))
         .route("/api/events", get(events))
@@ -150,6 +151,10 @@ async fn studies(Cur(app): Cur) -> ApiResult<Json<Value>> {
 
 async fn start_study(Cur(app): Cur, Json(request): Json<crate::optimization::Request>) -> ApiResult<Json<Value>> {
     Ok(Json(crate::optimization::start(app, request)?))
+}
+
+async fn continue_study(Cur(app): Cur, Path(id): Path<String>, Json(r): Json<crate::optimization::FollowUp>) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::optimization::follow_up(app,&id,r)?))
 }
 
 async fn study_action(Cur(app): Cur, Path((id, action)): Path<(String,String)>) -> ApiResult<Json<Value>> {

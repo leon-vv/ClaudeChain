@@ -243,6 +243,28 @@ constraints depend on the optimizer and your review.
   for inspection at `optimization/<study-id>`. See `optimizer-log/events.jsonl`
   for the optimizer transcript. Trials use separate item files and never replace board runs.
 
+### Continuing an optimization
+
+Before accepting or rejecting a study, expand **Continue conversation**.
+For example, ask “Keep the documentation and revert the model switch, then
+test once.” The optimizer starts at the recommended commit, even if a later
+trial was discarded. Each prompt has a new run allowance and dollar budget.
+Use **0** runs for questions or **1** to test a revision. The history keeps
+prior reports, trial numbers and cumulative spend. A failed or cancelled
+follow-up leaves the previous recommendation available.
+
+**Optimizer effort** applies to the optimizer only. Default leaves the effort
+flag unset. The available levels mirror the pipeline editor and model support
+varies. Each follow-up starts with the previous effort setting.
+
+ClaudeChain resumes the provider session when available. Choose **Use a fresh
+session** if that session has expired. Saved reports, diffs and transcripts
+remain available, but past replay workspaces have been removed. Follow-up
+logs use `optimizer-log-N/`. For a study interrupted by a server restart,
+**Resume interrupted optimization** uses its surviving checkout. Costs from
+an interrupted agent may be missing. Full VM access carries over and requires
+confirmation when sending the prompt.
+
 ## MCP server
 
 ClaudeChain serves a basic [MCP](https://modelcontextprotocol.io) endpoint at

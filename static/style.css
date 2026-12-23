@@ -469,3 +469,10 @@ dialog.generator .preset-actions { gap: 8px; }
 .study-grid th, .study-grid td:not(:nth-child(2)) { white-space: nowrap; overflow-wrap: normal; }
 .study-grid td:nth-child(2) { width: 100%; }
 #studies .study-caution { color: var(--warn); background: var(--warn-bg); padding: 8px 12px; border-radius: 6px; }
+#studies .follow-panel { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+.study-follow { display: grid; gap: 10px; margin-top: 10px; }
+.study-follow button { justify-self: start; }
+.study-follow :is(input[type=number],select) { width: 100%; margin-top: 4px; display: block; }
+.study-follow small { color: var(--muted); }
+.study-feedback { margin: 10px 0; padding: 10px 14px; background: var(--panel-2); border-radius: 6px; }
+#studies .study-feedback p { margin: 4px 0 0; }
