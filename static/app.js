@@ -288,6 +288,7 @@ async function load() {
     return;
   }
   renderBoard();
+  if (S.page === "optimization") openOptimization();
   if (S.insp) renderInspector();
 }
 
@@ -1568,6 +1569,9 @@ function moveDialog(item, back = false) {
 function showPage(page) {
   S.page = page;
   $("#board-page").hidden = page !== "board";
+  $("#optimization-page").hidden = page !== "optimization" || !S.repo;
+  if (page === "optimization") openOptimization();
+  else clearTimeout(openOptimization.timer);
   $("#resources-page").hidden = page !== "resources";
   for (const b of document.querySelectorAll("#pages button")) b.classList.toggle("active", b.dataset.page === page);
   if (page !== "board") closeInspectorByUser();
@@ -1577,7 +1581,7 @@ function showPage(page) {
 }
 $("#pages").onclick = (e) => e.target.dataset?.page && showPage(e.target.dataset.page);
 $("#plan").onclick = () => showPage("resources");
-window.addEventListener("hashchange", () => showPage(location.hash === "#resources" ? "resources" : "board"));
+window.addEventListener("hashchange", () => showPage(currentPage()));
 
 $("#btn-add").onclick = addDialog;
 $("#repo").onclick = workspaceDialog;
@@ -1705,4 +1709,6 @@ load().catch((e) => {
 });
 connect();
 // resources.js loads after this script; switch pages once it has.
-window.addEventListener("DOMContentLoaded", () => location.hash === "#resources" && showPage("resources"));
+window.addEventListener("DOMContentLoaded", () => showPage(currentPage()));
+
+function currentPage() { return ["#resources","#optimization"].includes(location.hash) ? location.hash.slice(1) : "board"; }

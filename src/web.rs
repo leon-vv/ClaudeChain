@@ -79,10 +79,13 @@ type ApiResult<T> = Result<T, ApiError>;
 pub fn router(ws: Ws, allowed_hosts: Vec<String>) -> Router {
     Router::new()
         .route("/", get(|| static_file("text/html; charset=utf-8", include_str!("../static/index.html"))))
+        .route("/optimization.js", get(|| static_file("text/javascript", include_str!("../static/optimization.js"))))
         .route("/app.js", get(|| static_file("text/javascript", include_str!("../static/app.js"))))
         .route("/resources.js", get(|| static_file("text/javascript", include_str!("../static/resources.js"))))
         .route("/style.css", get(|| static_file("text/css", include_str!("../static/style.css"))))
         .route("/favicon.svg", get(|| static_file("image/svg+xml", include_str!("../static/favicon.svg"))))
+        .route("/api/optimizations", get(studies).post(start_study))
+        .route("/api/optimizations/{id}/{action}", post(study_action))
         .route("/api/state", get(state))
         .route("/api/events", get(events))
         .route("/api/workspace", post(open_workspace))
@@ -139,6 +142,19 @@ async fn guard(allowed_hosts: Vec<String>, req: Request, next: Next) -> Response
 
 async fn static_file(content_type: &'static str, body: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-cache")], body)
+}
+
+async fn studies(Cur(app): Cur) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::optimization::list(&app)?))
+}
+
+async fn start_study(Cur(app): Cur, Json(request): Json<crate::optimization::Request>) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::optimization::start(app, request)?))
+}
+
+async fn study_action(Cur(app): Cur, Path((id, action)): Path<(String,String)>) -> ApiResult<Json<Value>> {
+    crate::optimization::action(&app, &id, &action).await?;
+    Ok(Json(json!({"ok":true})))
 }
 
 async fn state(State(ws): State<Ws>, Query(q): Query<RepoQuery>) -> Json<Value> {

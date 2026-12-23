@@ -440,3 +440,32 @@ dialog.generator .preset-actions { gap: 8px; }
 .gen-prompt { margin-top: 8px; }
 .gen-prompt summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .gen-prompt textarea { width: 100%; box-sizing: border-box; margin-top: 6px; font-family: var(--mono); font-size: 12px; }
+
+#optimization-page:not([hidden]) {
+  display: grid; grid-template-columns: minmax(270px, 330px) minmax(0, 1fr);
+  gap: 18px; max-width: 1340px; margin: auto; padding: 22px; align-items: start;
+}
+#study-form, #studies article {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  padding: 20px; margin-bottom: 16px; overflow-wrap: anywhere;
+}
+#optimization-page h2 { font-size: 17px; margin: 6px 0 12px; }
+#study-form label { display: block; font-weight: 600; margin-top: 15px; }
+#study-form :is(select, textarea, input[type=number]) { display: block; width: 100%; margin-top: 6px; font-weight: 400; }
+#study-form small { display: block; color: var(--muted); margin: 6px 0; }
+#study-form button { margin-top: 14px; width: 100%; }
+.study-row, .study-actions { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.study-row label { flex: 1; min-width: 80px; }
+.study-actions { justify-content: end; margin-top: 18px; }
+#studies p { white-space: pre-wrap; }
+#studies summary { cursor: pointer; color: var(--accent); }
+.study-grid { overflow: auto; margin: 16px 0; }
+.study-grid table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+.study-grid :is(th,td) { text-align: left; padding: 9px; vertical-align: top; border-bottom: 1px solid var(--border); }
+.study-grid th { color: var(--muted); background: var(--panel-2); }
+.study-grid td:nth-child(2) { min-width: 150px; }
+.study-grid .winner { background: var(--ok-bg); }
+@media (max-width: 880px) { #optimization-page:not([hidden]) { grid-template-columns: minmax(0, 1fr); } }
+.study-grid th, .study-grid td:not(:nth-child(2)) { white-space: nowrap; overflow-wrap: normal; }
+.study-grid td:nth-child(2) { width: 100%; }
+#studies .study-caution { color: var(--warn); background: var(--warn-bg); padding: 8px 12px; border-radius: 6px; }

@@ -193,6 +193,45 @@ can resolve it.
 Each additional pipeline is its own data directory with the same layout.
 Switching between pipelines in the UI never interrupts running agents.
 
+## Pipeline optimization
+
+Open **Optimization** in the repository and pipeline you want to improve. Choose
+a completed issue with its starting commit and solution still available. Describe
+the objective, choose a Claude or priced Codex model, and set a run limit and
+an API-equivalent dollar budget. For example, try “Reduce build log tokens while
+keeping all tests and the implementation model.” The optional model lock checks
+the step with ID `implementation` before replay. Other natural-language
+constraints depend on the optimizer and your review.
+
+- Run 1 measures the **current** pipeline and prompts on the historical starting
+  commit. Later runs use local commits on `optimization/<study-id>`. The
+  optimizer can read the original solution and transcripts, repeat trials, or
+  finish early. A separate fresh session judges each solution diff against
+  the issue and reference. This comparison cannot certify test execution or
+  predict savings on other issues.
+- Replays run in temporary shallow repositories with no configured remote.
+  They stop before approval gates and steps named `pull_request`, `publish`
+  or `deploy`. Other steps still run their configured tools. **Use a trusted
+  VM.** A replay is not a security sandbox. Custom commands can access the
+  network or change files outside the checkout. Full VM access explicitly
+  enables the optimizer's permissions bypass. Machine changes, including
+  installed tools and caches, persist across trials and after rejection.
+- The budget is checked before each agent launch, including judging and
+  optimization. A running call can exceed it. Missing costs stop the study,
+  so unpriced models and Antigravity are unsupported. Stop cancels the
+  active agent. A server restart interrupts the study.
+- Expand each experiment for step metrics and the quality assessment. Review
+  the pipeline comparison and full Git diff before accepting. With a clean
+  checkout of the configured main branch, **Accept optimization** applies
+  the tested environment changes on top of current main in one local commit
+  and imports the bundle into the selected pipeline. The default bundle is
+  `claudechain-pipeline.toml`. Check it for private prompts before sharing.
+  The commit message includes any reported VM changes. Git cannot undo them.
+  Rejection leaves main and the active pipeline untouched.
+- Study records, reference and candidate diffs, and agent transcripts stay
+  under `<data>/optimizations/<study-id>/`. The optimizer branch is retained
+  for inspection. Trials use separate item files and never replace board runs.
+
 ## MCP server
 
 ClaudeChain serves a basic [MCP](https://modelcontextprotocol.io) endpoint at

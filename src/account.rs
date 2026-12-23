@@ -49,6 +49,7 @@ struct Saved {
     codex_limits: Option<Limits>,
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct Account {
     saved: Mutex<Saved>,
     /// After the human stops an item, only that item may start new runs until

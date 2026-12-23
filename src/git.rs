@@ -5,7 +5,7 @@ use serde::Deserialize;
 use tokio::process::Command;
 
 /// Runs a command and returns its trimmed stdout, failing with stderr on error.
-async fn output(cmd: &mut Command) -> Result<String> {
+pub(crate) async fn output(cmd: &mut Command) -> Result<String> {
     let out = cmd.output().await?;
     if !out.status.success() {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
@@ -13,7 +13,7 @@ async fn output(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
-fn git(dir: &Path) -> Command {
+pub(crate) fn git(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir);
     cmd

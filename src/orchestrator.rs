@@ -69,6 +69,7 @@ pub struct App {
     wake: Notify,
     /// Set when the app is replaced (other main branch); the scheduler stops.
     closed: AtomicBool,
+    pub(crate) study: Mutex<Option<(String, Arc<AtomicBool>)>>,
     pub account: Arc<Account>,
     /// Last reason the scheduler held runs back, to notice changes.
     paused: Mutex<Option<String>>,
@@ -172,6 +173,7 @@ impl App {
             events,
             wake: Notify::new(),
             closed: AtomicBool::new(false),
+            study: Mutex::new(None),
             account,
             paused: Mutex::new(None),
         }))
@@ -614,6 +616,9 @@ impl App {
     /// Stops scheduling so this app can be replaced (e.g. by one with another
     /// main branch). Fails while agents are running.
     pub fn close(&self) -> Result<()> {
+        if self.study.lock().unwrap().is_some() {
+            bail!("stop the optimization first");
+        }
         let items = self.items.lock().unwrap();
         let running: Vec<_> = items.values().filter(|i| i.status == Status::Running).map(|i| i.id.as_str()).collect();
         if !running.is_empty() {
@@ -740,23 +745,7 @@ impl App {
                     let held_back = manual || hold.as_ref().is_some_and(|h| *h != item.id);
                     if item.status == Status::Queued && busy < step.max_workers && paused.is_none() && !held_back {
                         busy += 1;
-                        let n = item.next_run_number();
-                        item.runs.push(Run {
-                            n,
-                            step: step.id.clone(),
-                            model: step.model.clone(),
-                            started: Utc::now(),
-                            ended: None,
-                            resumed_from: item.pending_resume.as_ref().map(|r| r.from_run),
-                            session_id: None,
-                            cost_usd: None,
-                            tokens: None,
-                            usage: None,
-                            transition: None,
-                            outcome: None,
-                            failed: false,
-                        });
-                        item.set_status(Status::Running, None);
+                        let n = Self::begin_run(item, step);
                         to_start.push((item.id.clone(), n));
                     } else if !changed {
                         continue;
@@ -775,6 +764,34 @@ impl App {
     }
 
     // ---- Running one agent ---------------------------------------------
+
+    fn begin_run(item: &mut Item, step: &Step) -> u32 {
+        let n = item.next_run_number();
+        item.runs.push(Run {
+            n,
+            step: step.id.clone(),
+            model: step.model.clone(),
+            started: Utc::now(),
+            ended: None,
+            resumed_from: item.pending_resume.as_ref().map(|r| r.from_run),
+            session_id: None,
+            cost_usd: None,
+            tokens: None,
+            usage: None,
+            transition: None,
+            outcome: None,
+            failed: false,
+        });
+        item.set_status(Status::Running, None);
+        n
+    }
+
+    /// Drive one step on a private replay App without starting a board scheduler.
+    pub(crate) async fn replay_step(self: &Arc<Self>, id: &str, step: &Step) -> Result<()> {
+        let n = self.update_item(id, |item| Ok(Self::begin_run(item, step)))?;
+        self.clone().execute(id.to_string(), n).await;
+        Ok(())
+    }
 
     async fn execute(self: Arc<Self>, id: String, n: u32) {
         let result = self.clone().execute_inner(&id, n).await;

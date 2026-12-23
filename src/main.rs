@@ -6,6 +6,7 @@ mod generate;
 mod git;
 mod mcp;
 mod orchestrator;
+mod optimization;
 mod reaper;
 mod runner;
 mod store;
