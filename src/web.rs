@@ -126,7 +126,7 @@ pub fn router(ws: Ws, allowed_hosts: Vec<String>) -> Router {
 /// be able to use it through the browser: the Host header must be a local name
 /// (against DNS rebinding) and changes need a custom header, which a
 /// cross-origin page can't send without a CORS preflight we never approve.
-async fn guard(allowed_hosts: Vec<String>, req: Request, next: Next) -> Response {
+pub(crate) async fn guard(allowed_hosts: Vec<String>, req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     let name = host.rsplit_once(':').map_or(host, |(n, port)| if port.chars().all(|c| c.is_ascii_digit()) { n } else { host });
     let host_ok = allowed_hosts.is_empty() || allowed_hosts.iter().any(|a| a == name);

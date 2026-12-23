@@ -65,7 +65,7 @@ async fn dispatch(ws: &Workspace, msg: Value) -> Option<Value> {
     })
 }
 
-fn initialize(params: &Value) -> Value {
+pub(crate) fn initialize(params: &Value) -> Value {
     let requested = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
     let version = SUPPORTED_VERSIONS.iter().find(|v| **v == requested).unwrap_or(&SUPPORTED_VERSIONS[0]);
     json!({

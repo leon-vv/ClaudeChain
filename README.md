@@ -203,12 +203,20 @@ keeping all tests and the implementation model.” The optional model lock check
 the step with ID `implementation` before replay. Other natural-language
 constraints depend on the optimizer and your review.
 
-- Run 1 measures the **current** pipeline and prompts on the historical starting
-  commit. Later runs use local commits on `optimization/<study-id>`. The
-  optimizer can read the original solution and transcripts, repeat trials, or
-  finish early. A separate fresh session judges each solution diff against
-  the issue and reference. This comparison cannot certify test execution or
-  predict savings on other issues.
+- One optimizer session plans the experiments and assesses its own results.
+  It can use historical measurements, run a fresh baseline, repeat candidates,
+  or finish early. One run is enough to try a change using historical evidence.
+  In the prompt, describe the evidence you care about and any tolerances.
+  The verdict is the optimizer’s judgment and does not guarantee correctness.
+- The optimizer gets five MCP tools on a temporary loopback endpoint for
+  this study only. `start_pipeline` snapshots the environment and starts
+  an asynchronous replay. `wait_for_run` and `get_metrics` return timings,
+  costs, token counts and paths to evidence. `assess_run` records a verdict
+  with supporting evidence. `submit_optimization` recommends a completed
+  candidate rated Better or Equivalent, or keeps the current environment.
+  The optimizer uses local file tools to inspect artifacts selectively.
+  ClaudeChain never injects full solution diffs into the initial prompt.
+  Run workspaces stay available until the optimizer exits, then are removed.
 - Replays run in temporary shallow repositories with no configured remote.
   They stop before approval gates and steps named `pull_request`, `publish`
   or `deploy`. Other steps still run their configured tools. **Use a trusted
@@ -216,10 +224,12 @@ constraints depend on the optimizer and your review.
   network or change files outside the checkout. Full VM access explicitly
   enables the optimizer's permissions bypass. Machine changes, including
   installed tools and caches, persist across trials and after rejection.
-- The budget is checked before each agent launch, including judging and
-  optimization. A running call can exceed it. Missing costs stop the study,
-  so unpriced models and Antigravity are unsupported. Stop cancels the
-  active agent. A server restart interrupts the study.
+- The run count is a hard limit. The dollar budget uses reported costs
+  before each replay and step. An in-flight step can exceed it and the
+  optimizer’s own cost is only added when its single session exits. Missing
+  step costs block further runs. Unpriced models and Antigravity are
+  unsupported. Stop cancels the optimizer and active replay. A server
+  restart interrupts the study.
 - Expand each experiment for step metrics and the quality assessment. Review
   the pipeline comparison and full Git diff before accepting. With a clean
   checkout of the configured main branch, **Accept optimization** applies
@@ -230,7 +240,8 @@ constraints depend on the optimizer and your review.
   Rejection leaves main and the active pipeline untouched.
 - Study records, reference and candidate diffs, and agent transcripts stay
   under `<data>/optimizations/<study-id>/`. The optimizer branch is retained
-  for inspection. Trials use separate item files and never replace board runs.
+  for inspection at `optimization/<study-id>`. See `optimizer-log/events.jsonl`
+  for the optimizer transcript. Trials use separate item files and never replace board runs.
 
 ## MCP server
 
