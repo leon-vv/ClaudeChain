@@ -533,7 +533,7 @@ impl App {
         })?;
         let app = self.clone();
         let id = id.to_string();
-        tokio::spawn(async move { app.execute(id, n).await });
+        tokio::spawn(async move { app.execute(id, n, false).await });
         Ok(n)
     }
 
@@ -759,7 +759,7 @@ impl App {
         }
         for (id, n) in to_start {
             let app = self.clone();
-            tokio::spawn(async move { app.execute(id, n).await });
+            tokio::spawn(async move { app.execute(id, n, false).await });
         }
     }
 
@@ -789,12 +789,12 @@ impl App {
     /// Drive one step on a private replay App without starting a board scheduler.
     pub(crate) async fn replay_step(self: &Arc<Self>, id: &str, step: &Step) -> Result<()> {
         let n = self.update_item(id, |item| Ok(Self::begin_run(item, step)))?;
-        self.clone().execute(id.to_string(), n).await;
+        self.clone().execute(id.to_string(), n, true).await;
         Ok(())
     }
 
-    async fn execute(self: Arc<Self>, id: String, n: u32) {
-        let result = self.clone().execute_inner(&id, n).await;
+    async fn execute(self: Arc<Self>, id: String, n: u32, replay: bool) {
+        let result = self.clone().execute_inner(&id, n, replay).await;
         let pipeline = self.pipeline();
         self.running.lock().unwrap().remove(&id);
         let finish = self.update_item(&id, |item| {
@@ -810,7 +810,7 @@ impl App {
         }
     }
 
-    async fn execute_inner(self: Arc<Self>, id: &str, n: u32) -> Result<runner::RunResult> {
+    async fn execute_inner(self: Arc<Self>, id: &str, n: u32, replay: bool) -> Result<runner::RunResult> {
         let pipeline = self.pipeline();
         let item = self.items.lock().unwrap().get(id).cloned().ok_or_else(|| anyhow!("item vanished"))?;
         let run = item.run(n).cloned().ok_or_else(|| anyhow!("run vanished"))?;
@@ -845,12 +845,7 @@ impl App {
         // run leaves them alone.
         let notes = if conflict { vec![] } else { item.pending_notes.clone() };
 
-        let system_prompt = format!(
-            "{}\n\n# Step: {}\n\n{}",
-            config::read_prompt(&self.layout.data, "general").trim(),
-            step.name,
-            config::read_prompt(&self.layout.data, &step.id).trim(),
-        );
+        let system_prompt = stage_instructions(&self.layout, &step, replay);
         let prompt = match &resume {
             _ if conflict => conflict_prompt(&self.layout, &item, n),
             Some(r) => resume_prompt(&self.layout, &pipeline, &item, &step, n, r, &notes),
@@ -870,6 +865,7 @@ impl App {
             "model": step.model,
             "effort": step.effort,
             "tools": step.tools,
+            "context": step.context,
             "permission_mode": step.permission_mode,
             "cwd": worktree,
             "resume_session": resume_session,
@@ -973,13 +969,14 @@ impl App {
             &tools,
             "--allowedTools",
             &tools,
-            "--append-system-prompt",
+            if step.context.system_prompt_mode == config::SystemPromptMode::Append { "--append-system-prompt" } else { "--system-prompt" },
             system_prompt,
             "--add-dir",
         ]
         .map(String::from)
         .to_vec();
         args.push(self.layout.item_dir(id).display().to_string());
+        claude_context_args(&mut args, &self.layout.worktree(id), &step.context);
         if let Some(effort) = &step.effort {
             args.push("--effort".into());
             args.push(effort.clone());
@@ -1003,14 +1000,18 @@ impl App {
         {
             roots.push(cargo);
         }
-        codex::args(&codex::Invocation {
+        let mut args = codex::args(&codex::Invocation {
             model: &step.model,
             effort: step.effort.as_deref(),
             permission_mode: &step.permission_mode,
             system_prompt,
             writable_roots: &roots,
             resume: resume_session,
-        })
+        });
+        if !step.context.repository_instructions {
+            args.splice(1..1, ["-c".into(), "project_doc_max_bytes=0".into()]);
+        }
+        args
     }
 }
 
@@ -1197,6 +1198,43 @@ fn resolve_target(pipeline: &Pipeline, from: &str, t: &Transition) -> Result<Opt
     }
 }
 
+fn claude_context_args(args: &mut Vec<String>, worktree: &std::path::Path, context: &config::StepContext) {
+    if context.exclude_dynamic_sections && context.system_prompt_mode == config::SystemPromptMode::Append {
+        args.push("--exclude-dynamic-system-prompt-sections".into());
+    }
+    let mut settings = json!({});
+    if !context.auto_memory {
+        settings["autoMemoryEnabled"] = json!(false);
+    }
+    if !context.repository_instructions {
+        // Limit exclusions to this worktree. Leave managed settings and user policy alone.
+        let paths = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude/rules/**"]
+            .map(|name| format!("{}/**/{name}", worktree.display()));
+        settings["claudeMdExcludes"] = json!(paths);
+    }
+    if settings != json!({}) {
+        args.extend(["--settings".into(), settings.to_string()]);
+    }
+}
+
+fn stage_instructions(layout: &Layout, step: &Step, replay: bool) -> String {
+    let c = &step.context;
+    let mut parts = Vec::new();
+    if config::provider(&step.model) == Provider::Claude && c.system_prompt_mode == config::SystemPromptMode::Custom {
+        parts.push(c.custom_system_prompt.trim().to_owned());
+    }
+    if c.general_prompt {
+        parts.push(config::read_prompt(&layout.data, "general").trim().to_owned());
+    } else {
+        parts.push(r#"Work only in this worktree. Follow human notes. Write a Markdown handoff to the message file, then write the transition file as JSON {"to":"next","summary":"one line"}. Choose an allowed target, using human if blocked. Do not publish unless explicitly instructed."#.into());
+    }
+    parts.push(format!("# Step: {}\n\n{}", step.name, config::read_prompt(&layout.data, &step.id).trim()));
+    if replay {
+        parts.push("LOCAL BENCHMARK ONLY. Never publish, push, access remote services or other worktrees. Simulate external actions locally. No PRs or issue updates.".into());
+    }
+    parts.join("\n\n")
+}
+
 fn describe_targets(pipeline: &Pipeline, step: &Step) -> String {
     step.allowed_targets
         .iter()
@@ -1234,11 +1272,14 @@ fn notes_section(notes: &[Note]) -> String {
 }
 
 /// The item's message files, oldest first, as a Markdown list.
-fn messages_list(layout: &Layout, item: &Item) -> String {
+fn messages_list(layout: &Layout, item: &Item, mode: config::MessageIndex) -> String {
     let mut messages: Vec<String> = std::fs::read_dir(layout.item_dir(&item.id).join("messages"))
         .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect())
         .unwrap_or_default();
-    messages.sort();
+    messages.sort_by_key(|name| name.split('-').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0));
+    if mode == config::MessageIndex::Last && messages.len() > 1 {
+        messages.drain(..messages.len()-1);
+    }
     if messages.is_empty() {
         "(none yet: you are the first agent on this item)".to_string()
     } else {
@@ -1248,44 +1289,48 @@ fn messages_list(layout: &Layout, item: &Item) -> String {
 
 fn initial_prompt(layout: &Layout, pipeline: &Pipeline, item: &Item, step: &Step, n: u32, notes: &[Note]) -> String {
     let dir = layout.item_dir(&item.id);
-    let messages = messages_list(layout, item);
-    let history = item
-        .runs
-        .iter()
-        .filter(|r| r.n < n)
-        .map(|r| {
+    let c = &step.context;
+    let mut text = format!("# Work item {}", item.id);
+    let mut read = Vec::new();
+    if c.issue {
+        text.push_str(&format!(": {}\n\n- Issue: {}", item.title, item.url.as_deref().unwrap_or("(pasted text, no GitHub issue)")));
+        read.push("the issue");
+    }
+    text.push_str(&format!(
+        "\n- Step: {} (`{}`), run {n}, iteration {} of max {}\n\
+         - Working directory: `{}` (git worktree, branch `{}`, created from `{}`)\n\
+         - Work item folder: `{}`\n",
+        step.name, step.id, item.iteration, pipeline.max_iterations, layout.worktree(&item.id).display(),
+        item.branch, layout.main, dir.display(),
+    ));
+    if c.issue {
+        text.push_str(&format!("- Issue text: `{}/issue.md`\n", dir.display()));
+    }
+    text.push('\n');
+    if c.previous_messages != config::MessageIndex::None {
+        let last = c.previous_messages == config::MessageIndex::Last;
+        let heading = if last { "Latest message in the work item folder" } else { "Earlier messages (oldest first, in the work item folder)" };
+        text.push_str(&format!("## {heading}\n\n{}\n\n", messages_list(layout, item, c.previous_messages)));
+        read.push(if last { "the latest message if present" } else { "the relevant earlier messages" });
+    }
+    if c.pipeline_history {
+        text.push_str("## Pipeline history\n\n");
+        let mut prior = item.runs.iter().filter(|r| r.n < n).peekable();
+        if prior.peek().is_none() {
+            text.push_str("(this is the first run)\n");
+        }
+        for r in prior {
             let name = pipeline.step(&r.step).map_or(r.step.as_str(), |s| &s.name);
-            format!("- run {} {}: {}", r.n, name, r.outcome.as_deref().unwrap_or("(unfinished)"))
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    format!(
-        "# Work item {id}: {title}\n\n\
-         - Issue: {issue}\n\
-         - Step: {step_name} (`{step_id}`), run {n}, iteration {iter} of max {max}\n\
-         - Working directory: `{wt}` (git worktree, branch `{branch}`, created from `{main}`)\n\
-         - Work item folder: `{dir}`\n\
-         - Issue text: `{dir}/issue.md`\n\n\
-         ## Earlier messages (oldest first, in the work item folder)\n\n{messages}\n\n\
-         ## Pipeline history\n\n{history}\n\n\
-         {notes}{output}\n\
-         Start by reading the issue and the relevant earlier messages.",
-        id = item.id,
-        title = item.title,
-        issue = item.url.clone().unwrap_or_else(|| "(pasted text, no GitHub issue)".into()),
-        step_name = step.name,
-        step_id = step.id,
-        iter = item.iteration,
-        max = pipeline.max_iterations,
-        wt = layout.worktree(&item.id).display(),
-        branch = item.branch,
-        main = layout.main,
-        dir = dir.display(),
-        history = if history.is_empty() { "(this is the first run)".into() } else { history },
-        notes = notes_section(notes),
-        output = output_section(layout, pipeline, item, step, n),
-    )
+            text.push_str(&format!("- run {} {}: {}\n", r.n, name, r.outcome.as_deref().unwrap_or("(unfinished)")));
+        }
+        text.push('\n');
+    }
+    text.push_str(&notes_section(notes));
+    text.push_str(&output_section(layout, pipeline, item, step, n));
+    if !read.is_empty() {
+        text.push_str(&format!("\nStart by reading {}.", read.join(" and ")));
+    }
+    text
 }
 
 /// First message of a merge-conflict run (see `App::fix_conflicts`).
@@ -1313,7 +1358,7 @@ fn conflict_prompt(layout: &Layout, item: &Item, n: u32) -> String {
         wt = layout.worktree(&item.id).display(),
         branch = item.branch,
         dir = dir.display(),
-        messages = messages_list(layout, item),
+        messages = messages_list(layout, item, config::MessageIndex::All),
         message = layout.message_file(&item.id, n, CONFLICT_STEP).display(),
         transition = layout.transition_file(&item.id, n, CONFLICT_STEP).display(),
     )
@@ -1399,6 +1444,61 @@ mod tests {
 
     fn ok() -> Result<runner::RunResult> {
         Ok(runner::RunResult::default())
+    }
+
+    #[test]
+    fn selected_context_retains_handoff_and_replay_rules() {
+        let (layout, pipeline, mut item) = setup("context");
+        let mut step = pipeline.step("build_test").unwrap().clone();
+        item.title = "Original issue title".into();
+        for n in [999, 1000] {
+            store::write_atomic(&layout.message_file(&item.id, n, "triage"), b"prior").unwrap();
+        }
+        let notes = [Note { at: Utc::now(), text: "Check the build".into() }];
+        let render = |step: &Step| initial_prompt(&layout, &pipeline, &item, step, 1001, &notes);
+        let full = render(&step);
+        assert!(full.contains("999-triage.md") && full.contains("1000-triage.md"));
+        assert!(full.contains("Original issue title") && full.contains("Pipeline history"));
+        step.context = config::StepContext {
+            issue: false,
+            pipeline_history: false,
+            general_prompt: false,
+            previous_messages: config::MessageIndex::Last,
+            ..Default::default()
+        };
+        let reduced = render(&step);
+        assert!(!reduced.contains("999-triage.md") && reduced.contains("1000-triage.md"));
+        assert!(!reduced.contains("Original issue title") && !reduced.contains("issue.md"));
+        assert!(!reduced.contains("Pipeline history"));
+        step.context.previous_messages = config::MessageIndex::None;
+        let minimal = render(&step);
+        assert!(!minimal.contains("triage.md"));
+        for required in ["Check the build", "transition.json", "1001-build_test.md", "Allowed transitions"] {
+            assert!(minimal.contains(required));
+        }
+        assert!(stage_instructions(&layout, &step, true).contains("LOCAL BENCHMARK ONLY"));
+        assert!(!stage_instructions(&layout, &step, false).contains("LOCAL BENCHMARK ONLY"));
+    }
+
+    #[test]
+    fn claude_settings_are_scoped_to_the_stage() {
+        let mut args = vec![];
+        let work = std::path::Path::new("/repo/work");
+        let mut context = config::StepContext::default();
+        claude_context_args(&mut args, work, &context);
+        assert!(args.is_empty());
+        context.auto_memory = false;
+        context.repository_instructions = false;
+        context.exclude_dynamic_sections = true;
+        claude_context_args(&mut args, work, &context);
+        assert_eq!(args[0], "--exclude-dynamic-system-prompt-sections");
+        let settings: Value = serde_json::from_str(&args[2]).unwrap();
+        assert_eq!(settings["autoMemoryEnabled"], false);
+        assert_eq!(settings["claudeMdExcludes"][0], "/repo/work/**/CLAUDE.md");
+        context.system_prompt_mode = config::SystemPromptMode::Replace;
+        args.clear();
+        claude_context_args(&mut args, work, &context);
+        assert_eq!(args[0], "--settings");
     }
 
     #[test]

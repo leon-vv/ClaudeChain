@@ -193,6 +193,45 @@ can resolve it.
 Each additional pipeline is its own data directory with the same layout.
 Switching between pipelines in the UI never interrupts running agents.
 
+## Stage instructions and context
+
+In **Edit pipeline details…**, expand **System prompt and context** on a stage.
+All fields are optional. The following example matches the defaults and can
+also be used inside an exported pipeline bundle, after the stage’s other fields.
+
+```toml
+[step.context]
+system_prompt_mode = "append"
+custom_system_prompt = ""
+general_prompt = true
+issue = true
+previous_messages = "all"
+pipeline_history = true
+repository_instructions = true
+auto_memory = true
+exclude_dynamic_sections = false
+```
+
+- **All providers** always receive the stage prompt, human notes and output paths.
+  Turning off the general prompt retains the essential file handoff instructions.
+  Review your general prompt for project rules before omitting it. The issue
+  switch controls the title, URL, file reference and initial reading instruction.
+  Set `previous_messages` to `"all"`, `"last"` or `"none"` to change the list
+  of message files. These switches change the opening prompt. Files remain
+  accessible and other prompts can still instruct the agent to read them.
+- **Claude** supports `"append"` (keep the CLI default), `"replace"`
+  (ClaudeChain instructions alone) and `"custom"` (your base prompt followed
+  by ClaudeChain instructions). With append mode, `exclude_dynamic_sections`
+  moves machine-specific details into the first message for potential cache
+  reuse. It does not remove those details. Auto memory can be disabled
+  separately. Tool selection is per stage. Include Write or Bash for handoffs.
+  Bash can execute arbitrary commands even if it is the only tool.
+- With project instructions off, ClaudeChain requests exclusions for the
+  Claude instruction files, AGENTS.md and rules inside the Claude worktree.
+  For Codex it sets `project_doc_max_bytes=0`. User and managed settings
+  may still apply. Codex and Antigravity manage their own tool sets and
+  base prompts. New settings apply to new sessions, not existing history.
+
 ## Pipeline optimization
 
 Open **Optimization** in the repository and pipeline you want to improve. Choose

@@ -1361,6 +1361,7 @@ function pipelineDialog() {
     step.require_approval = p.require_approval;
     step.permission_mode = p.permission_mode;
     step.tools = [...p.tools];
+    step.context = structuredClone(p.context ?? {});
     if (step._new) {
       step._idEdited = false;
       renameId(step, uniqueId(p.id, step));
@@ -1370,7 +1371,52 @@ function pipelineDialog() {
     render();
   };
 
+  function contextPanel(step, claude, agy) {
+    const c = step.context ??= {};
+    const toggleSource = (key, label, title) =>
+      check(label, c[key] ?? true, v => c[key] = v, title);
+    const select = (key, label, choices, update) =>
+      h("label", {}, label, h("select", { "aria-label": label, onchange: e => {
+        c[key] = e.target.value;
+        update?.();
+      }}, choices.map(([value, name]) =>
+        h("option", { value, selected: value === c[key] }, name))));
+    const custom = h("textarea", { rows: 4, "aria-label": "Custom system prompt",
+      placeholder: "Custom base instructions. The stage prompt is still included.",
+      oninput: e => c.custom_system_prompt = e.target.value });
+    custom.value = c.custom_system_prompt || "";
+    const cache = check("Move dynamic context to first message", !!c.exclude_dynamic_sections,
+      v => c.exclude_dynamic_sections = v, "Keep the default system prompt more stable across worktrees for cache reuse.");
+    const update = () => {
+      custom.hidden = c.system_prompt_mode !== "custom";
+      cache.querySelector("input").disabled = (c.system_prompt_mode || "append") !== "append";
+    };
+    update();
+    return h("details", { class: "step-context" },
+      h("summary", {}, "System prompt and context"),
+      h("div", { class: "context-fields" },
+        claude && select("system_prompt_mode", "System prompt", [
+          ["append", "Append to Claude Code default"],
+          ["replace", "Replace default with ClaudeChain instructions"],
+          ["custom", "Custom base + ClaudeChain instructions"],
+        ], update),
+        claude && custom,
+        h("div", { class: "checks" },
+          toggleSource("general_prompt", "General prompt", "Off keeps essential handoff instructions."),
+          toggleSource("issue", "Issue title and link", "Include the title, URL, issue.md path and instruction to read it."),
+          toggleSource("pipeline_history", "Pipeline history"),
+          !agy && toggleSource("repository_instructions", "Project instructions", "Allow automatic project instruction loading."),
+          claude && toggleSource("auto_memory", "Auto memory"),
+          claude && cache),
+        select("previous_messages", "Earlier message links", [
+          ["all", "All"], ["last", "Latest only"], ["none", "None"],
+        ]),
+        h("small", {}, "Applies to new sessions. Files stay accessible. The stage prompt, human notes and handoff paths are always included.")));
+  }
+
   const card = (step, i) => {
+    const agy = /^(agy:|gemini)/i.test(step.model);
+    const claude = !agy && !/^(gpt|o[0-9])|codex/i.test(step.model);
     const last = i === draft.steps.length - 1;
     const models = [...new Set([...draft.models, step.model])];
     const extraTools = step.tools.filter((t) => !KNOWN_TOOLS.includes(t));
@@ -1404,7 +1450,7 @@ function pipelineDialog() {
       h("div", { class: "grid" },
         h("span", { class: "lbl" }, "Model"),
         h("div", { class: "inline" },
-          h("select", { onchange: (e) => (step.model = e.target.value) }, models.map((m) => h("option", { value: m, selected: m === step.model }, m))),
+          h("select", { onchange: (e) => { step.model = e.target.value; render(); } }, models.map((m) => h("option", { value: m, selected: m === step.model }, m))),
           h("label", { title: "Thinking level (claude --effort)" }, "effort",
             h("select", { onchange: (e) => (step.effort = e.target.value || null) }, effortOptions(step.effort, "default"))),
           h("label", {}, "workers", h("input", { type: "number", min: 0, max: 32, value: step.max_workers, onchange: (e) => (step.max_workers = Math.max(0, parseInt(e.target.value, 10) || 0)) })),
@@ -1424,6 +1470,7 @@ function pipelineDialog() {
         ),
         h("span", { class: "lbl" }, "Tools"),
         h("div", { class: "checks" },
+          !claude && h("small", {}, "This provider uses its own tools. The selections below apply only to Claude."),
           KNOWN_TOOLS.map((t) => check(t, step.tools.includes(t), (v) => toggle(step.tools, t, v))),
           h("input", {
             type: "text", value: extraTools.join(", "), placeholder: "other tools, comma-separated", style: "width:220px",
@@ -1434,6 +1481,7 @@ function pipelineDialog() {
           }),
         ),
       ),
+      contextPanel(step, claude, agy),
       step._prompt != null ? h("details", { class: "gen-prompt" },
         h("summary", {}, "Generated prompt (written to the step’s prompt file on save)"),
         (() => { const ta = h("textarea", { rows: 10 }); ta.value = step._prompt; ta.oninput = () => (step._prompt = ta.value); return ta; })(),

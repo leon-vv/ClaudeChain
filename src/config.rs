@@ -58,6 +58,7 @@ impl ConflictSettings {
     /// Its transitions are "done" (fixed and pushed) and "human".
     pub fn as_step(&self) -> Step {
         Step {
+            context: Default::default(),
             id: CONFLICT_STEP.into(),
             name: "Fix merge conflicts".into(),
             model: self.model.clone(),
@@ -78,8 +79,66 @@ fn default_conflict_tools() -> Vec<String> {
     ["Read", "Grep", "Glob", "Bash", "Write", "Edit"].map(String::from).to_vec()
 }
 
+/// How Claude Code should combine the provider prompt and the stage instructions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemPromptMode {
+    #[default]
+    Append,
+    Replace,
+    Custom,
+}
+
+/// How much of the message index to include. Files remain on disk in every mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageIndex {
+    #[default]
+    All,
+    Last,
+    None,
+}
+
+/// Per-stage context sources. Defaults reproduce the original pipeline prompts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StepContext {
+    pub system_prompt_mode: SystemPromptMode,
+    pub custom_system_prompt: String,
+    pub general_prompt: bool,
+    pub issue: bool,
+    pub pipeline_history: bool,
+    pub previous_messages: MessageIndex,
+    pub repository_instructions: bool,
+    pub auto_memory: bool,
+    pub exclude_dynamic_sections: bool,
+}
+
+impl Default for StepContext {
+    fn default() -> Self {
+        Self {
+            system_prompt_mode: SystemPromptMode::Append,
+            custom_system_prompt: String::new(),
+            general_prompt: true,
+            issue: true,
+            pipeline_history: true,
+            previous_messages: MessageIndex::All,
+            repository_instructions: true,
+            auto_memory: true,
+            exclude_dynamic_sections: false,
+        }
+    }
+}
+
+impl StepContext {
+    // Preserve existing bundle text so pending optimizations can still be accepted.
+    fn is_default(&self) -> bool { self == &Self::default() }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Step {
+    #[serde(default, skip_serializing_if = "StepContext::is_default")]
+    pub context: StepContext,
     pub id: String,
     pub name: String,
     pub model: String,
@@ -233,8 +292,11 @@ impl Pipeline {
             {
                 bail!("step '{}' has unknown effort '{}': use one of {}", s.id, e, EFFORT_LEVELS.join(", "));
             }
-            if !s.tools.iter().any(|t| t == "Write") {
-                bail!("step '{}' needs the Write tool to write its message and transition files", s.name);
+            if provider(&s.model) == Provider::Claude && !s.tools.iter().any(|t| t == "Write" || t == "Bash") {
+                bail!("step '{}' needs Write or Bash for its message and transition files", s.name);
+            }
+            if s.context.system_prompt_mode == SystemPromptMode::Custom && s.context.custom_system_prompt.trim().is_empty() {
+                bail!("step '{}' needs a custom system prompt", s.name);
             }
             if s.allowed_targets.is_empty() {
                 bail!("step '{}' has no allowed transitions", s.name);
@@ -503,6 +565,28 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn context_is_optional_and_round_trips_with_prompts() {
+        let data = temp_data();
+        let mut p = load_or_init(&data).unwrap();
+        assert!(!export_bundle(&data, &p).unwrap().contains("[step.context]"));
+        p.steps[0].context = StepContext {
+            system_prompt_mode: SystemPromptMode::Custom,
+            general_prompt: false,
+            previous_messages: MessageIndex::Last,
+            ..Default::default()
+        };
+        assert!(p.validate().is_err());
+        p.steps[0].context.custom_system_prompt = "You are a reviewer.".into();
+        p.steps[0].tools = vec!["Bash".into()];
+        p.validate().unwrap();
+        let bundle = parse_bundle(&export_bundle(&data, &p).unwrap()).unwrap();
+        assert_eq!(bundle.pipeline.steps[0].context, p.steps[0].context);
+        assert_eq!(bundle.pipeline.steps[1].context, StepContext::default());
+        assert_eq!(bundle.prompts[0].1, read_prompt(&data, &p.steps[0].id));
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

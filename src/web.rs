@@ -472,6 +472,7 @@ mod tests {
 
     fn step() -> config::Step {
         config::Step {
+            context: Default::default(),
             id: "review".into(),
             name: "Review".into(),
             model: "claude-opus-5-5".into(),

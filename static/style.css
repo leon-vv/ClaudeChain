@@ -476,3 +476,10 @@ dialog.generator .preset-actions { gap: 8px; }
 .study-follow small { color: var(--muted); }
 .study-feedback { margin: 10px 0; padding: 10px 14px; background: var(--panel-2); border-radius: 6px; }
 #studies .study-feedback p { margin: 4px 0 0; }
+.step-context { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; font-size: 13px; }
+.step-context summary { color: var(--accent); cursor: pointer; }
+.context-fields { display: grid; gap: 10px; padding: 10px 0 2px; }
+.context-fields > label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.context-fields select { max-width: 100%; }
+.context-fields small, .step-card .checks small { color: var(--muted); font-size: 12px; }
+.step-card .checks small { flex-basis: 100%; }
