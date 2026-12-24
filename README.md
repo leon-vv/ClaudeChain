@@ -9,7 +9,7 @@ goes next: forward, back to an earlier step, or to a human for review.
 Agents run on [Claude Code](https://claude.com/claude-code), the
 [Codex CLI](https://github.com/openai/codex) or the Antigravity CLI (`agy`),
 chosen per step by model, so a single pipeline can mix Claude, OpenAI and
-Gemini models.
+Gemini models with models served by llama.cpp.
 
 ![ClaudeChain board](docs/screenshot.png)
 
@@ -125,6 +125,35 @@ Codex runs differ from Claude runs in a few ways:
   the 30-minute price. Models missing from the table show no cost. Token counts
   are split into uncached input, cached input and output, as for Claude.
 - **Pipeline generation** always uses Claude.
+
+### llama.cpp via Codex
+
+Use a recent llama-server with streaming Responses API support and a model
+configured for tool calling. Install the Codex CLI on the ClaudeChain machine.
+Set the server address when starting ClaudeChain (default `http://127.0.0.1:8080`).
+
+```sh
+export CLAUDECHAIN_LLAMA_URL=http://spark:8080
+curl "$CLAUDECHAIN_LLAMA_URL/v1/models"
+cargo run --release
+```
+
+On page load, ClaudeChain uses `curl` to discover models from `/v1/models`.
+Select a `llama:<model ID>` entry on the board or in the pipeline editor.
+Reload the page after switching models on the server. Discovery leaves the saved
+model list unchanged. You can also add IDs manually, for example `llama:org/Qwen:Q4`. Start with one worker and default effort.
+The endpoint can include `/v1` and stays outside exported pipelines.
+
+For each llama.cpp run, ClaudeChain writes `model_catalog.json` in the run
+directory and passes it to Codex. The catalog uses the model ID and, when
+reported by the server, its runtime context window and image input support.
+This leaves your personal Codex configuration unchanged.
+
+Codex runs tools locally with the same sandbox and resume behavior as OpenAI
+steps. Prompts, repository context and tool output go to the configured server.
+Use a trusted private connection. This setup expects a server without API key
+authentication. Local runs have no price estimate and cannot be used for
+budgeted optimization.
 
 ### Gemini models (Antigravity)
 

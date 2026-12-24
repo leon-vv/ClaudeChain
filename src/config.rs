@@ -208,7 +208,7 @@ impl Provider {
 
 /// The CLI for `model`. `agy:<model>` runs any model Antigravity offers
 /// (including its Claude and GPT-OSS models); gemini-* runs there too.
-/// OpenAI models (see `is_codex_model`) run with Codex, the rest with Claude.
+/// OpenAI and llama.cpp models (see `is_codex_model`) run with Codex, the rest with Claude.
 pub fn provider(model: &str) -> Provider {
     let m = model.trim().to_ascii_lowercase();
     if m.starts_with(crate::antigravity::MODEL_PREFIX) || m.starts_with("gemini") {
@@ -220,13 +220,20 @@ pub fn provider(model: &str) -> Provider {
     }
 }
 
-/// Whether `model` is an OpenAI model, run with the Codex CLI instead of
+/// Strip the routing prefix while preserving the server's case-sensitive model ID.
+pub fn llama_model(model: &str) -> Option<&str> {
+    let (prefix, id) = model.trim().split_once(':')?;
+    prefix.eq_ignore_ascii_case("llama").then(|| id.trim())
+}
+
+/// Whether `model` runs through the Codex CLI (including llama.cpp) instead of
 /// Claude Code: gpt-*, o<digit>* (o3, o4-mini) and anything with "codex".
 /// `agy:` models are not (see `provider`).
 pub fn is_codex_model(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
     !m.starts_with(crate::antigravity::MODEL_PREFIX)
-        && (m.starts_with("gpt")
+        && (llama_model(&m).is_some()
+            || m.starts_with("gpt")
             || m.contains("codex")
             || m.strip_prefix('o').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit())))
 }
@@ -268,6 +275,13 @@ impl Pipeline {
     pub fn validate(&self) -> Result<()> {
         if self.steps.is_empty() {
             bail!("pipeline has no steps");
+        }
+        for model in self.steps.iter().map(|s| &s.model).chain([&self.conflicts.model]) {
+            if let Some(id) = llama_model(model)
+                && (id.is_empty() || id.starts_with('-'))
+            {
+                bail!("expected a model ID after llama:");
+            }
         }
         for (i, s) in self.steps.iter().enumerate() {
             if self.steps[..i].iter().any(|o| o.id == s.id) {
@@ -471,6 +485,7 @@ mod tests {
 
     #[test]
     fn providers_are_picked_by_model() {
+        assert_eq!(provider(" LLAMA:org/Qwen:Q4"), Provider::Codex);
         assert_eq!(provider("claude-opus-5-5"), Provider::Claude);
         assert_eq!(provider("gpt-6.2-sol"), Provider::Codex);
         assert_eq!(provider("gemini-4-hydrogen-high"), Provider::Antigravity);

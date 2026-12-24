@@ -1,4 +1,4 @@
-//! Runs agents on OpenAI models through the Codex CLI (`codex exec --json`).
+//! Runs agents on OpenAI and llama.cpp models through the Codex CLI (`codex exec --json`).
 //!
 //! Codex prints its own JSONL events. `Translator` turns them into the Claude
 //! stream-json shapes the rest of ClaudeChain already understands (session
@@ -94,10 +94,71 @@ pub fn sandbox(permission_mode: &str) -> &'static str {
     }
 }
 
+/// Shared by discovery and inference so both use the same server.
+pub fn llama_url() -> String {
+    let url = std::env::var("CLAUDECHAIN_LLAMA_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into());
+    normalize_llama_url(&url)
+}
+
+fn normalize_llama_url(url: &str) -> String {
+    let base = url.trim().trim_end_matches('/');
+    format!("{}/v1", base.strip_suffix("/v1").unwrap_or(base))
+}
+
+/// Read the same server metadata for the model picker and the Codex catalog.
+pub async fn llama_models() -> Option<Value> {
+    let output = tokio::process::Command::new("curl")
+        .args(["-q", "--fail", "--silent", "--max-time", "5", "--max-filesize", "1048576",
+            "--proto", "=http,https", "--url"])
+        .arg(format!("{}/models", llama_url()))
+        .kill_on_drop(true)
+        .output().await;
+    let output = output.ok().filter(|o| o.status.success())?;
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+// Codex looks up the exact unprefixed slug. Use the context allocated by
+// llama-server, which can be much smaller than the training context.
+fn llama_catalog(id: &str, models: Option<&Value>) -> Value {
+    let model = models.and_then(|m| m["data"].as_array())
+        .and_then(|data| data.iter().find(|m| m["id"] == id));
+    let context = model.and_then(|m| m["meta"]["n_ctx"].as_u64()).filter(|n| *n > 0);
+    let mut inputs = vec!["text"];
+    if model.and_then(|m| m["architecture"]["input_modalities"].as_array())
+        .is_some_and(|modes| modes.iter().any(|mode| mode == "image"))
+    {
+        inputs.push("image");
+    }
+    json!({"models": [{
+        "slug": id, "display_name": id, "visibility": "list", "priority": 1,
+        "supported_in_api": true, "supported_reasoning_levels": [],
+        "shell_type": "unified_exec", "support_verbosity": false,
+        "base_instructions": "You are a coding agent. Use the available tools to complete the task in the current repository. Follow the developer instructions and verify your work.",
+        "truncation_policy": {"mode": "tokens", "limit": 10000},
+        "context_window": context, "experimental_supported_tools": [],
+        "input_modalities": inputs
+    }]})
+}
+
+/// Keep custom model metadata local to this run, including on resume.
+pub async fn add_llama_catalog(args: &mut Vec<String>, id: &str, run_dir: &std::path::Path) -> anyhow::Result<()> {
+    let catalog = llama_catalog(id, llama_models().await.as_ref());
+    let path = run_dir.join("model_catalog.json");
+    crate::store::write_atomic(&path, &serde_json::to_vec_pretty(&catalog)?)?;
+    let value = toml_str(&path.canonicalize()?.to_string_lossy());
+    args.splice(1..1, ["-c".into(), format!("model_catalog_json={value}")]);
+    Ok(())
+}
+
 /// Arguments for `codex`. The prompt is read from stdin ("-").
 /// Everything is passed as `-c` overrides because `codex exec resume` has no
 /// `--sandbox` or `--add-dir` flags.
 pub fn args(inv: &Invocation) -> Vec<String> {
+    args_with_llama_url(inv, &llama_url())
+}
+
+fn args_with_llama_url(inv: &Invocation, url: &str) -> Vec<String> {
+    let llama = crate::config::llama_model(inv.model);
     let mut a: Vec<String> = vec!["exec".into()];
     if inv.resume.is_some() {
         a.push("resume".into());
@@ -105,11 +166,19 @@ pub fn args(inv: &Invocation) -> Vec<String> {
     // The user's own config.toml may enable plugins and MCP servers; agents
     // get only the built-in tools (like --strict-mcp-config for Claude). The
     // login lives in auth.json, so it still applies.
-    a.extend(["--json", "--skip-git-repo-check", "--ignore-user-config", "-m", inv.model].map(String::from));
+    a.extend(["--json", "--skip-git-repo-check", "--ignore-user-config", "-m", llama.unwrap_or(inv.model)].map(String::from));
     let mut set = |key: &str, value: String| {
         a.push("-c".into());
         a.push(format!("{key}={value}"));
     };
+    if llama.is_some() {
+        // Keep the inference host under the operator's control, outside imported bundles.
+        set("model_provider", toml_str("llamacpp"));
+        set("model_providers.llamacpp.name", toml_str("llama.cpp"));
+        set("model_providers.llamacpp.base_url", toml_str(url));
+        set("model_providers.llamacpp.wire_api", toml_str("responses"));
+        set("model_providers.llamacpp.requires_openai_auth", "false".into());
+    }
     let sandbox = sandbox(inv.permission_mode);
     set("sandbox_mode", toml_str(sandbox));
     set("approval_policy", toml_str("never"));
@@ -536,6 +605,46 @@ mod tests {
     }
 
     #[test]
+    fn llama_catalog_matches_exact_id_and_runtime_context() {
+        let id = "org/Qwen:Q4";
+        let models = json!({"data": [
+            {"id":"other", "meta":{"n_ctx":4096}},
+            {"id":id, "meta":{"n_ctx":200192, "n_ctx_train":262144},
+             "architecture":{"input_modalities":["text","image","video"]}}
+        ]});
+        let catalog = llama_catalog(id, Some(&models));
+        let entry = &catalog["models"][0];
+        assert_eq!(entry["slug"], id);
+        assert_eq!(entry["context_window"], 200192);
+        assert_eq!(entry["input_modalities"], json!(["text", "image"]));
+        for response in [None, Some(&models)] {
+            let unknown = llama_catalog("manual", response);
+            assert!(unknown["models"][0]["context_window"].is_null());
+            assert_eq!(unknown["models"][0]["input_modalities"], json!(["text"]));
+        }
+    }
+
+    #[test]
+    fn llama_uses_custom_provider_for_new_and_resumed_runs() {
+        for (resume, url) in [(None, "http://spark:8080/"), (Some("abc"), "http://spark:8080/v1/")] {
+            let inv = Invocation {
+                model: " LLAMA:org/Qwen:Q4",
+                effort: None,
+                permission_mode: "dontAsk",
+                system_prompt: "",
+                writable_roots: &[],
+                resume,
+            };
+            let a = args_with_llama_url(&inv, &normalize_llama_url(url));
+            assert!(a.windows(2).any(|p| p == ["-m", "org/Qwen:Q4"]));
+            assert!(a.contains(&r#"model_provider="llamacpp""#.into()));
+            assert!(a.contains(&r#"model_providers.llamacpp.base_url="http://spark:8080/v1""#.into()));
+            assert!(a.contains(&"model_providers.llamacpp.requires_openai_auth=false".into()));
+            assert!(price(inv.model).is_none());
+        }
+    }
+
+    #[test]
     fn builds_args() {
         let roots = [std::env::temp_dir(), PathBuf::from("/does/not/exist")];
         let a = args(&Invocation {
@@ -546,6 +655,7 @@ mod tests {
             writable_roots: &roots,
             resume: Some("abc"),
         });
+        assert!(!a.iter().any(|arg| arg.starts_with("model_provider")));
         assert_eq!(&a[..2], ["exec", "resume"]);
         assert!(a.contains(&"sandbox_mode=\"workspace-write\"".to_string()));
         assert!(a.contains(&"model_reasoning_effort=\"high\"".to_string()));

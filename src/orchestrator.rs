@@ -854,7 +854,13 @@ impl App {
 
         let provider = config::provider(&step.model);
         let (program, args) = match provider {
-            Provider::Codex => (self.codex.clone(), self.codex_args(id, &step, &system_prompt, resume_session.as_deref())),
+            Provider::Codex => {
+                let mut args = self.codex_args(id, &step, &system_prompt, resume_session.as_deref());
+                if let Some(model) = config::llama_model(&step.model) {
+                    codex::add_llama_catalog(&mut args, model, &run_dir).await.context("preparing llama.cpp model catalog")?;
+                }
+                (self.codex.clone(), args)
+            }
             Provider::Antigravity => (self.agy.clone(), self.agy_args(id, &step, resume_session.as_deref())),
             Provider::Claude => (self.claude.clone(), self.claude_args(id, &step, &system_prompt, resume_session.as_deref())),
         };

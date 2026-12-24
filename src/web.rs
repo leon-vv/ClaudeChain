@@ -76,6 +76,23 @@ impl IntoResponse for ApiError {
 
 type ApiResult<T> = Result<T, ApiError>;
 
+// Fetch on the server so remote browsers need neither Tailscale nor CORS access.
+async fn llama_models() -> ApiResult<Json<Vec<String>>> {
+    let result = crate::codex::llama_models().await.as_ref().and_then(llama_ids);
+    match result {
+        Some(ids) => Ok(Json(ids)),
+        None if std::env::var_os("CLAUDECHAIN_LLAMA_URL").is_none() => Ok(Json(vec![])),
+        None => Err(anyhow::anyhow!("Could not list llama.cpp models. Check CLAUDECHAIN_LLAMA_URL and curl.").into()),
+    }
+}
+
+fn llama_ids(response: &Value) -> Option<Vec<String>> {
+    let data = response.get("data")?.as_array()?;
+    Some(data.iter().filter_map(|m| m.get("id")?.as_str())
+        .map(str::trim).filter(|id| !id.is_empty() && !id.starts_with('-'))
+        .map(|id| format!("llama:{id}")).collect())
+}
+
 pub fn router(ws: Ws, allowed_hosts: Vec<String>) -> Router {
     Router::new()
         .route("/", get(|| static_file("text/html; charset=utf-8", include_str!("../static/index.html"))))
@@ -88,6 +105,7 @@ pub fn router(ws: Ws, allowed_hosts: Vec<String>) -> Router {
         .route("/api/optimizations/{id}/continue", post(continue_study))
         .route("/api/optimizations/{id}/{action}", post(study_action))
         .route("/api/state", get(state))
+        .route("/api/llama/models", get(llama_models))
         .route("/api/events", get(events))
         .route("/api/workspace", post(open_workspace))
         .route("/api/pipelines", post(add_pipeline))
@@ -469,6 +487,13 @@ async fn put_step(Cur(app): Cur, Path(step): Path<String>, Json(u): Json<StepUpd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn llama_discovery_preserves_server_ids() {
+        let response = json!({"data": [{"id":"org/Qwen:Q4"}, {}, {"id":" "}, {"id":"-x"}, {"id":"second"}]});
+        assert_eq!(llama_ids(&response).unwrap(), ["llama:org/Qwen:Q4", "llama:second"]);
+        assert_eq!(llama_ids(&json!({"error":"offline"})), None);
+    }
 
     fn step() -> config::Step {
         config::Step {

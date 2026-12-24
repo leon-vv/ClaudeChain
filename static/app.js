@@ -448,8 +448,28 @@ function effortOptions(current, defaultLabel) {
   ];
 }
 
+// Discover once per page load. Keep server models out of the editable pipeline
+// list and leave existing selections usable while the server is unreachable.
+const llamaModels = api("GET", "/api/llama/models").catch((e) => {
+  toast(e.message);
+  return [];
+});
+
+function modelSelect(models, selected, onchange, label = (m) => m) {
+  const known = new Set([...models, selected]);
+  const select = h("select", { title: "Model", onchange },
+    [...known].map((m) => h("option", { value: m, selected: m === selected }, label(m))));
+  llamaModels.then((ids) => {
+    for (const id of ids) {
+      if (known.has(id)) continue;
+      known.add(id);
+      select.append(h("option", { value: id }, label(id)));
+    }
+  });
+  return select;
+}
+
 function stepHeader(s, busy) {
-  const models = [...new Set([...S.pipeline.models, s.model])];
   const put = (body) => act(() => api("PUT", `/api/steps/${s.id}`, body));
   return h("th", { class: "step-head" },
     h("div", { class: "step-head-inner" },
@@ -457,8 +477,7 @@ function stepHeader(s, busy) {
         h("span", { class: "label", title: "Double-click to rename", ondblclick: (e) => renameStep(s, e.currentTarget) }, s.name),
         h("span", { class: "busy" }, `${busy}/${s.max_workers} busy`)),
       h("div", { class: "row" },
-        h("select", { title: "Model", onchange: (e) => put({ model: e.target.value }) },
-          models.map((m) => h("option", { value: m, selected: m === s.model }, shortModel(m)))),
+        modelSelect(S.pipeline.models, s.model, (e) => put({ model: e.target.value }), shortModel),
         h("select", { title: "Thinking level (claude --effort)", onchange: (e) => put({ effort: e.target.value }) },
           effortOptions(s.effort, "effort: default")),
       ),
@@ -1277,10 +1296,10 @@ function presetPicker(onPick) {
 // Small modal on top of the pipeline dialog: the user describes a pipeline and picks a
 // model; Claude returns the steps (with a prompt each). Calls onDone(generated).
 // Same rule as config::provider: Gemini and agy:* models run through the
-// Antigravity CLI, OpenAI models through the Codex CLI, the rest on Claude Code.
+// Antigravity CLI, OpenAI and llama.cpp models through the Codex CLI, the rest on Claude Code.
 function isClaudeModel(m) {
   const s = m.trim().toLowerCase();
-  if (s.startsWith("agy:") || s.startsWith("gemini")) return false;
+  if (s.startsWith("llama:") || s.startsWith("agy:") || s.startsWith("gemini")) return false;
   return !(s.startsWith("gpt") || s.includes("codex") || /^o\d/.test(s));
 }
 
@@ -1416,9 +1435,8 @@ function pipelineDialog() {
 
   const card = (step, i) => {
     const agy = /^(agy:|gemini)/i.test(step.model);
-    const claude = !agy && !/^(gpt|o[0-9])|codex/i.test(step.model);
+    const claude = isClaudeModel(step.model);
     const last = i === draft.steps.length - 1;
-    const models = [...new Set([...draft.models, step.model])];
     const extraTools = step.tools.filter((t) => !KNOWN_TOOLS.includes(t));
     const nameInput = h("input", { type: "text", class: "name", value: step.name, placeholder: "Step name" });
     const idInput = step._new ? h("input", { type: "text", class: "id", value: step.id, title: "Step id: used in file names and transitions" }) : null;
@@ -1450,7 +1468,7 @@ function pipelineDialog() {
       h("div", { class: "grid" },
         h("span", { class: "lbl" }, "Model"),
         h("div", { class: "inline" },
-          h("select", { onchange: (e) => { step.model = e.target.value; render(); } }, models.map((m) => h("option", { value: m, selected: m === step.model }, m))),
+          modelSelect(draft.models, step.model, (e) => { step.model = e.target.value; render(); }),
           h("label", { title: "Thinking level (claude --effort)" }, "effort",
             h("select", { onchange: (e) => (step.effort = e.target.value || null) }, effortOptions(step.effort, "default"))),
           h("label", {}, "workers", h("input", { type: "number", min: 0, max: 32, value: step.max_workers, onchange: (e) => (step.max_workers = Math.max(0, parseInt(e.target.value, 10) || 0)) })),
@@ -1521,7 +1539,7 @@ function pipelineDialog() {
       h("div", { class: "pl-settings" },
         h("div", {}, h("label", {}, "Max backward moves per item"),
           h("input", { type: "number", min: 0, max: 100, value: draft.max_iterations, onchange: (e) => (draft.max_iterations = parseInt(e.target.value, 10) || 0) })),
-        h("div", {}, h("label", {}, "Models offered in dropdowns (comma-separated)"),
+        h("div", {}, h("label", {}, "Models offered in dropdowns (comma-separated, llama:<model ID> for llama.cpp)"),
           h("input", { type: "text", value: draft.models.join(", "), onchange: (e) => { draft.models = e.target.value.split(",").map((x) => x.trim()).filter(Boolean); render(); } })),
       ),
       h("div", { class: "pl-conflicts" },
@@ -1529,8 +1547,7 @@ function pipelineDialog() {
           h("span", { class: "help" }, " — runs when you press “Fix conflicts” next to an item's PR link: merges the main branch into the item's branch, resolves the conflicts and pushes to the PR.")),
         h("div", { class: "inline" },
           h("label", {}, "model ",
-            h("select", { onchange: (e) => (draft.conflicts.model = e.target.value) },
-              [...new Set([...draft.models, draft.conflicts.model])].map((m) => h("option", { value: m, selected: m === draft.conflicts.model }, m)))),
+            modelSelect(draft.models, draft.conflicts.model, (e) => (draft.conflicts.model = e.target.value))),
           h("label", { title: "Thinking level (claude --effort)" }, " effort ",
             h("select", { onchange: (e) => (draft.conflicts.effort = e.target.value || null) }, effortOptions(draft.conflicts.effort, "default"))),
           h("button", {
