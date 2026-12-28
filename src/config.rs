@@ -193,6 +193,9 @@ pub enum Provider {
     Codex,
     /// The Antigravity CLI (`agy`), for Gemini models and `agy:<model>`.
     Antigravity,
+    /// OpenRouter models (`openrouter:<model>`), run through the Codex CLI
+    /// with a custom provider.
+    OpenRouter,
 }
 
 impl Provider {
@@ -202,16 +205,20 @@ impl Provider {
             Provider::Claude => "claude",
             Provider::Codex => "codex",
             Provider::Antigravity => "antigravity",
+            Provider::OpenRouter => "openrouter",
         }
     }
 }
 
 /// The CLI for `model`. `agy:<model>` runs any model Antigravity offers
 /// (including its Claude and GPT-OSS models); gemini-* runs there too.
+/// `openrouter:<model>` runs through Codex with OpenRouter's API.
 /// OpenAI and llama.cpp models (see `is_codex_model`) run with Codex, the rest with Claude.
 pub fn provider(model: &str) -> Provider {
     let m = model.trim().to_ascii_lowercase();
-    if m.starts_with(crate::antigravity::MODEL_PREFIX) || m.starts_with("gemini") {
+    if openrouter_model(model).is_some() {
+        Provider::OpenRouter
+    } else if m.starts_with(crate::antigravity::MODEL_PREFIX) || m.starts_with("gemini") {
         Provider::Antigravity
     } else if is_codex_model(&m) {
         Provider::Codex
@@ -226,12 +233,20 @@ pub fn llama_model(model: &str) -> Option<&str> {
     prefix.eq_ignore_ascii_case("llama").then(|| id.trim())
 }
 
+/// Strip the `openrouter:` routing prefix while preserving the case-sensitive
+/// model ID (for example `anthropic/claude-sonnet-4`).
+pub fn openrouter_model(model: &str) -> Option<&str> {
+    let (prefix, id) = model.trim().split_once(':')?;
+    prefix.eq_ignore_ascii_case("openrouter").then(|| id.trim())
+}
+
 /// Whether `model` runs through the Codex CLI (including llama.cpp) instead of
 /// Claude Code: gpt-*, o<digit>* (o3, o4-mini) and anything with "codex".
-/// `agy:` models are not (see `provider`).
+/// `agy:` and `openrouter:` models are not (see `provider`).
 pub fn is_codex_model(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
     !m.starts_with(crate::antigravity::MODEL_PREFIX)
+        && openrouter_model(&m).is_none()
         && (llama_model(&m).is_some()
             || m.starts_with("gpt")
             || m.contains("codex")
@@ -281,6 +296,11 @@ impl Pipeline {
                 && (id.is_empty() || id.starts_with('-'))
             {
                 bail!("expected a model ID after llama:");
+            }
+            if let Some(id) = openrouter_model(model)
+                && (id.is_empty() || id.starts_with('-') || id.chars().any(char::is_whitespace))
+            {
+                bail!("expected a model ID after openrouter:");
             }
         }
         for (i, s) in self.steps.iter().enumerate() {
@@ -493,6 +513,27 @@ mod tests {
         assert_eq!(provider("agy:claude-sonnet-4-6"), Provider::Antigravity);
         assert_eq!(provider("agy:gpt-oss-120b-medium"), Provider::Antigravity);
         assert!(!is_codex_model("agy:gpt-oss-120b-medium"));
+        assert_eq!(provider("openrouter:anthropic/claude-sonnet-4"), Provider::OpenRouter);
+        assert_eq!(provider(" OpenRouter:gpt-6.2-sol "), Provider::OpenRouter);
+        assert_eq!(openrouter_model(" OpenRouter:anthropic/claude-sonnet-4 "), Some("anthropic/claude-sonnet-4"));
+        assert!(!is_codex_model("openrouter:gpt-6.2-sol"));
+    }
+
+    #[test]
+    fn openrouter_models_need_an_id() {
+        let text = |model: &str| {
+            format!(
+                "[[step]]\nid = \"a\"\nname = \"A\"\nmodel = \"{model}\"\nallowed_targets = [\"next\"]\ntools = [\"Write\"]\n"
+            )
+        };
+        for ok in ["openrouter:anthropic/claude-sonnet-4", "openrouter:meta-llama/llama-3:free"] {
+            let p: Pipeline = toml::from_str(&text(ok)).unwrap();
+            p.validate().unwrap();
+        }
+        for bad in ["openrouter:", "openrouter:-x", "openrouter:bad id"] {
+            let p: Pipeline = toml::from_str(&text(bad)).unwrap();
+            assert!(p.validate().is_err(), "{bad}");
+        }
     }
 
     #[test]

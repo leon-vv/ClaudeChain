@@ -454,13 +454,14 @@ const llamaModels = api("GET", "/api/llama/models").catch((e) => {
   toast(e.message);
   return [];
 });
+const openrouterModels = api("GET", "/api/openrouter/models").catch(() => []);
 
 function modelSelect(models, selected, onchange, label = (m) => m) {
   const known = new Set([...models, selected]);
   const select = h("select", { title: "Model", onchange },
     [...known].map((m) => h("option", { value: m, selected: m === selected }, label(m))));
-  llamaModels.then((ids) => {
-    for (const id of ids) {
+  Promise.all([llamaModels, openrouterModels]).then((lists) => {
+    for (const id of lists.flat()) {
       if (known.has(id)) continue;
       known.add(id);
       select.append(h("option", { value: id }, label(id)));
@@ -1031,6 +1032,51 @@ function dialog(title, content, onOk, okLabel = "Save", wide = false, cancelLabe
   dlg.showModal();
 }
 
+function settingsDialog() {
+  const configured = !!S.account?.openrouter_configured;
+  const status = h("span", { class: configured ? "badge" : "muted" }, configured ? "Configured" : "Not configured");
+  const input = h("input", {
+    type: "password", autocomplete: "off", spellcheck: "false", style: "width:100%",
+    placeholder: configured ? "configured — paste a new key to replace" : "sk-or-…",
+  });
+  const llama = h("input", {
+    type: "text", autocomplete: "off", spellcheck: "false", style: "width:100%",
+    value: S.account?.llama_url || "", placeholder: "http://127.0.0.1:8080",
+  });
+  const refresh = () => {
+    const on = !!S.account?.openrouter_configured;
+    status.textContent = on ? "Configured" : "Not configured";
+    status.className = on ? "badge" : "muted";
+    input.placeholder = on ? "configured — paste a new key to replace" : "sk-or-…";
+  };
+  const remove = h("button", {
+    type: "button",
+    class: "small",
+    onclick: () => act(async () => {
+      S.account = await api("PUT", "/api/settings/openrouter", { api_key: "" });
+      input.value = "";
+      refresh();
+      toast("OpenRouter API key removed");
+    }),
+  }, "Remove key");
+  dialog("Settings", [
+    h("p", { class: "help" }, "OpenRouter API key for steps using openrouter:<model ID>. Settings are saved only on this machine in ~/.config/claudechain/state.json and are never included in pipeline files or exports."),
+    h("label", {}, "OpenRouter API key ", status),
+    input,
+    h("p", { class: "help" }, "The OPENROUTER_API_KEY environment variable is used as a fallback when no key is saved here."),
+    h("div", { style: "margin-top:10px" }, remove),
+    h("label", { style: "margin-top:16px" }, "llama.cpp server URL"),
+    llama,
+    h("p", { class: "help" }, "Address of the llama.cpp server for llama:<model ID> steps (default http://127.0.0.1:8080). The CLAUDECHAIN_LLAMA_URL environment variable is used as a fallback. Reload the page after changing it to refresh discovered models."),
+  ], async () => {
+    const key = input.value.trim();
+    if (key) S.account = await api("PUT", "/api/settings/openrouter", { api_key: key });
+    S.account = await api("PUT", "/api/settings/llama", { url: llama.value.trim() });
+    toast("Settings saved");
+  }, "Save settings");
+  setTimeout(() => input.focus(), 0);
+}
+
 async function editPrompt(id, title) {
   const { text } = await api("GET", `/api/prompts/${id}`);
   const ta = h("textarea", { rows: 24 });
@@ -1296,10 +1342,11 @@ function presetPicker(onPick) {
 // Small modal on top of the pipeline dialog: the user describes a pipeline and picks a
 // model; Claude returns the steps (with a prompt each). Calls onDone(generated).
 // Same rule as config::provider: Gemini and agy:* models run through the
-// Antigravity CLI, OpenAI and llama.cpp models through the Codex CLI, the rest on Claude Code.
+// Antigravity CLI, OpenRouter models through Codex with OpenRouter's API, OpenAI
+// and llama.cpp models through the Codex CLI, the rest on Claude Code.
 function isClaudeModel(m) {
   const s = m.trim().toLowerCase();
-  if (s.startsWith("llama:") || s.startsWith("agy:") || s.startsWith("gemini")) return false;
+  if (s.startsWith("llama:") || s.startsWith("openrouter:") || s.startsWith("agy:") || s.startsWith("gemini")) return false;
   return !(s.startsWith("gpt") || s.includes("codex") || /^o\d/.test(s));
 }
 
@@ -1539,7 +1586,7 @@ function pipelineDialog() {
       h("div", { class: "pl-settings" },
         h("div", {}, h("label", {}, "Max backward moves per item"),
           h("input", { type: "number", min: 0, max: 100, value: draft.max_iterations, onchange: (e) => (draft.max_iterations = parseInt(e.target.value, 10) || 0) })),
-        h("div", {}, h("label", {}, "Models offered in dropdowns (comma-separated, llama:<model ID> for llama.cpp)"),
+        h("div", {}, h("label", {}, "Models offered in dropdowns (comma-separated; llama:<model ID> for llama.cpp, openrouter:<model ID> for OpenRouter)"),
           h("input", { type: "text", value: draft.models.join(", "), onchange: (e) => { draft.models = e.target.value.split(",").map((x) => x.trim()).filter(Boolean); render(); } })),
       ),
       h("div", { class: "pl-conflicts" },
@@ -1722,6 +1769,7 @@ $("#btn-theme").onclick = () => {
   try { localStorage.setItem(THEME_KEY, t); } catch {}
   applyTheme(t);
 };
+$("#btn-settings").onclick = settingsDialog;
 darkQuery.addEventListener("change", (e) => savedTheme() || applyTheme(e.matches ? "dark" : "light"));
 applyTheme(document.documentElement.dataset.theme || (darkQuery.matches ? "dark" : "light"));
 

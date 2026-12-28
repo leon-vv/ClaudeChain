@@ -148,6 +148,10 @@ Changes in these areas need extra care. Don't weaken them without being asked to
   meter, UI) works on Claude stream-json events. `codex::Translator` and
   `antigravity::Translator` turn Codex and `agy` events into that shape, and
   the raw events are kept next to them in events.jsonl (`runner::Backend`).
+  OpenRouter models (`openrouter:<model>`) also run through the Codex CLI and
+  translator, with a custom provider configured in `codex::args`. Their API key
+  lives in `Account` (entered from the settings gear) and reaches the child only
+  through `RunSpec::env`, never CLI arguments or pipeline files.
   A feature that depends on agent events or CLI flags must work for all of
   them, or handle Codex and Antigravity explicitly. How Codex differs: it has no per-tool
   allow list (the step's permission mode picks a sandbox, `codex::sandbox`),

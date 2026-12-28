@@ -17,6 +17,7 @@ use crate::antigravity;
 use crate::codex;
 use crate::config::{self, CONFLICT_STEP, Pipeline, Provider, Step};
 use crate::git;
+use crate::openrouter;
 use crate::runner::{self, Backend, RunControl, RunSpec};
 use crate::store::{self, Item, Layout, Note, PendingResume, Run, SavedStatus, Status, TokenMeter, Transition};
 
@@ -94,6 +95,8 @@ pub fn account_json(account: &Account) -> Value {
         "paused": account.paused_reason(),
         "manual_paused": account.manual_paused(),
         "hold": account.hold_for(),
+        "openrouter_configured": account.openrouter_configured(),
+        "llama_url": account.llama_url(),
     })
 }
 
@@ -853,12 +856,30 @@ impl App {
         };
 
         let provider = config::provider(&step.model);
+        let mut run_env = Vec::new();
+        let mut openrouter_price = None;
         let (program, args) = match provider {
             Provider::Codex => {
                 let mut args = self.codex_args(id, &step, &system_prompt, resume_session.as_deref());
                 if let Some(model) = config::llama_model(&step.model) {
-                    codex::add_llama_catalog(&mut args, model, &run_dir).await.context("preparing llama.cpp model catalog")?;
+                    codex::add_llama_catalog(&mut args, model, &self.account.llama_url(), &run_dir)
+                        .await
+                        .context("preparing llama.cpp model catalog")?;
                 }
+                (self.codex.clone(), args)
+            }
+            Provider::OpenRouter => {
+                let model = config::openrouter_model(&step.model).context("expected a model ID after openrouter:")?;
+                let key = self.account.openrouter_key().context(
+                    "OpenRouter API key is not set; add it in Settings (gear icon, top right)",
+                )?;
+                let models = openrouter::models(Some(&key))
+                    .await
+                    .context("reading OpenRouter models (check network access and CLAUDECHAIN_OPENROUTER_URL)")?;
+                let mut args = self.codex_args(id, &step, &system_prompt, resume_session.as_deref());
+                openrouter::add_catalog(&mut args, model, &models, &run_dir)?;
+                openrouter_price = openrouter::price(model, &models);
+                run_env.push((openrouter::KEY_ENV.to_string(), key));
                 (self.codex.clone(), args)
             }
             Provider::Antigravity => (self.agy.clone(), self.agy_args(id, &step, resume_session.as_deref())),
@@ -907,6 +928,9 @@ impl App {
                 Provider::Codex => {
                     Backend::Codex(codex::Translator::new(&step.model, &step.permission_mode, codex::price(&step.model)))
                 }
+                Provider::OpenRouter => {
+                    Backend::Codex(codex::Translator::new(&step.model, &step.permission_mode, openrouter_price))
+                }
                 Provider::Antigravity => Backend::Antigravity(antigravity::Translator::new(&step.model)),
             },
             cwd: worktree,
@@ -919,6 +943,7 @@ impl App {
             events_path: run_dir.join("events.jsonl"),
             stderr_path: run_dir.join("stderr.log"),
             pid,
+            env: run_env,
         };
         let item_id = id.to_string();
         let app = self.clone();
@@ -1006,14 +1031,17 @@ impl App {
         {
             roots.push(cargo);
         }
-        let mut args = codex::args(&codex::Invocation {
-            model: &step.model,
-            effort: step.effort.as_deref(),
-            permission_mode: &step.permission_mode,
-            system_prompt,
-            writable_roots: &roots,
-            resume: resume_session,
-        });
+        let mut args = codex::args(
+            &codex::Invocation {
+                model: &step.model,
+                effort: step.effort.as_deref(),
+                permission_mode: &step.permission_mode,
+                system_prompt,
+                writable_roots: &roots,
+                resume: resume_session,
+            },
+            &self.account.llama_url(),
+        );
         if !step.context.repository_instructions {
             args.splice(1..1, ["-c".into(), "project_doc_max_bytes=0".into()]);
         }

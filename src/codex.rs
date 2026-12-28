@@ -94,23 +94,19 @@ pub fn sandbox(permission_mode: &str) -> &'static str {
     }
 }
 
-/// Shared by discovery and inference so both use the same server.
-pub fn llama_url() -> String {
-    let url = std::env::var("CLAUDECHAIN_LLAMA_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into());
-    normalize_llama_url(&url)
-}
-
-fn normalize_llama_url(url: &str) -> String {
+/// Normalize a llama.cpp server URL to its `/v1` API base, shared by
+/// discovery and inference so both use the same server.
+pub fn normalize_llama_url(url: &str) -> String {
     let base = url.trim().trim_end_matches('/');
     format!("{}/v1", base.strip_suffix("/v1").unwrap_or(base))
 }
 
 /// Read the same server metadata for the model picker and the Codex catalog.
-pub async fn llama_models() -> Option<Value> {
+pub async fn llama_models(url: &str) -> Option<Value> {
     let output = tokio::process::Command::new("curl")
         .args(["-q", "--fail", "--silent", "--max-time", "5", "--max-filesize", "1048576",
             "--proto", "=http,https", "--url"])
-        .arg(format!("{}/models", llama_url()))
+        .arg(format!("{}/models", normalize_llama_url(url)))
         .kill_on_drop(true)
         .output().await;
     let output = output.ok().filter(|o| o.status.success())?;
@@ -141,24 +137,33 @@ fn llama_catalog(id: &str, models: Option<&Value>) -> Value {
 }
 
 /// Keep custom model metadata local to this run, including on resume.
-pub async fn add_llama_catalog(args: &mut Vec<String>, id: &str, run_dir: &std::path::Path) -> anyhow::Result<()> {
-    let catalog = llama_catalog(id, llama_models().await.as_ref());
+pub fn add_catalog(args: &mut Vec<String>, catalog: &Value, run_dir: &std::path::Path) -> anyhow::Result<()> {
     let path = run_dir.join("model_catalog.json");
-    crate::store::write_atomic(&path, &serde_json::to_vec_pretty(&catalog)?)?;
+    crate::store::write_atomic(&path, &serde_json::to_vec_pretty(catalog)?)?;
     let value = toml_str(&path.canonicalize()?.to_string_lossy());
     args.splice(1..1, ["-c".into(), format!("model_catalog_json={value}")]);
     Ok(())
 }
 
+pub async fn add_llama_catalog(
+    args: &mut Vec<String>,
+    id: &str,
+    llama_url: &str,
+    run_dir: &std::path::Path,
+) -> anyhow::Result<()> {
+    add_catalog(args, &llama_catalog(id, llama_models(llama_url).await.as_ref()), run_dir)
+}
+
 /// Arguments for `codex`. The prompt is read from stdin ("-").
 /// Everything is passed as `-c` overrides because `codex exec resume` has no
 /// `--sandbox` or `--add-dir` flags.
-pub fn args(inv: &Invocation) -> Vec<String> {
-    args_with_llama_url(inv, &llama_url())
+pub fn args(inv: &Invocation, llama_url: &str) -> Vec<String> {
+    args_with_urls(inv, &normalize_llama_url(llama_url), &crate::openrouter::base_url())
 }
 
-fn args_with_llama_url(inv: &Invocation, url: &str) -> Vec<String> {
+fn args_with_urls(inv: &Invocation, llama_url: &str, openrouter_url: &str) -> Vec<String> {
     let llama = crate::config::llama_model(inv.model);
+    let openrouter = crate::config::openrouter_model(inv.model);
     let mut a: Vec<String> = vec!["exec".into()];
     if inv.resume.is_some() {
         a.push("resume".into());
@@ -166,7 +171,8 @@ fn args_with_llama_url(inv: &Invocation, url: &str) -> Vec<String> {
     // The user's own config.toml may enable plugins and MCP servers; agents
     // get only the built-in tools (like --strict-mcp-config for Claude). The
     // login lives in auth.json, so it still applies.
-    a.extend(["--json", "--skip-git-repo-check", "--ignore-user-config", "-m", llama.unwrap_or(inv.model)].map(String::from));
+    let model = openrouter.or(llama).unwrap_or(inv.model);
+    a.extend(["--json", "--skip-git-repo-check", "--ignore-user-config", "-m", model].map(String::from));
     let mut set = |key: &str, value: String| {
         a.push("-c".into());
         a.push(format!("{key}={value}"));
@@ -175,9 +181,24 @@ fn args_with_llama_url(inv: &Invocation, url: &str) -> Vec<String> {
         // Keep the inference host under the operator's control, outside imported bundles.
         set("model_provider", toml_str("llamacpp"));
         set("model_providers.llamacpp.name", toml_str("llama.cpp"));
-        set("model_providers.llamacpp.base_url", toml_str(url));
+        set("model_providers.llamacpp.base_url", toml_str(llama_url));
         set("model_providers.llamacpp.wire_api", toml_str("responses"));
         set("model_providers.llamacpp.requires_openai_auth", "false".into());
+    }
+    if openrouter.is_some() {
+        // The endpoint and key are deployment settings, not part of a shared pipeline.
+        set("model_provider", toml_str("openrouter"));
+        set("model_providers.openrouter.name", toml_str("OpenRouter"));
+        set("model_providers.openrouter.base_url", toml_str(openrouter_url));
+        set("model_providers.openrouter.wire_api", toml_str("responses"));
+        set("model_providers.openrouter.env_key", toml_str(crate::openrouter::KEY_ENV));
+        set("model_providers.openrouter.requires_openai_auth", "false".into());
+        // Codex reads the key for its API calls; agent shell commands must not receive it.
+        let excluded = [
+            toml_str(crate::openrouter::KEY_ENV),
+            toml_str("OPENROUTER_API_KEY"),
+        ];
+        set("shell_environment_policy.exclude", format!("[{}]", excluded.join(",")));
     }
     let sandbox = sandbox(inv.permission_mode);
     set("sandbox_mode", toml_str(sandbox));
@@ -635,7 +656,7 @@ mod tests {
                 writable_roots: &[],
                 resume,
             };
-            let a = args_with_llama_url(&inv, &normalize_llama_url(url));
+            let a = args_with_urls(&inv, &normalize_llama_url(url), "https://openrouter.ai/api/v1");
             assert!(a.windows(2).any(|p| p == ["-m", "org/Qwen:Q4"]));
             assert!(a.contains(&r#"model_provider="llamacpp""#.into()));
             assert!(a.contains(&r#"model_providers.llamacpp.base_url="http://spark:8080/v1""#.into()));
@@ -645,16 +666,45 @@ mod tests {
     }
 
     #[test]
+    fn openrouter_uses_custom_provider_for_new_and_resumed_runs() {
+        for (resume, url) in [(None, "https://openrouter.ai/api/v1/"), (Some("abc"), "http://proxy:9000/v1/")] {
+            let inv = Invocation {
+                model: "openrouter:anthropic/claude-sonnet-4",
+                effort: Some("high"),
+                permission_mode: "dontAsk",
+                system_prompt: "",
+                writable_roots: &[],
+                resume,
+            };
+            let a = args_with_urls(&inv, "http://127.0.0.1:8080/v1", &normalize_llama_url(url));
+            assert!(a.windows(2).any(|p| p == ["-m", "anthropic/claude-sonnet-4"]));
+            assert!(a.contains(&r#"model_provider="openrouter""#.into()));
+            assert!(a.contains(&format!("model_providers.openrouter.base_url=\"{}\"", normalize_llama_url(url))));
+            assert!(a.contains(&r#"model_providers.openrouter.wire_api="responses""#.into()));
+            assert!(a.contains(&format!("model_providers.openrouter.env_key=\"{}\"", crate::openrouter::KEY_ENV)));
+            assert!(a.contains(&"model_providers.openrouter.requires_openai_auth=false".into()));
+            assert!(a.contains(&format!(
+                "shell_environment_policy.exclude=[\"{}\",\"OPENROUTER_API_KEY\"]",
+                crate::openrouter::KEY_ENV
+            )));
+            assert!(!a.iter().any(|x| x.starts_with("model_providers.llamacpp")));
+        }
+    }
+
+    #[test]
     fn builds_args() {
         let roots = [std::env::temp_dir(), PathBuf::from("/does/not/exist")];
-        let a = args(&Invocation {
-            model: "gpt-6.2-sol",
-            effort: Some("high"),
-            permission_mode: "dontAsk",
-            system_prompt: "Be \"nice\"\nalways",
-            writable_roots: &roots,
-            resume: Some("abc"),
-        });
+        let a = args(
+            &Invocation {
+                model: "gpt-6.2-sol",
+                effort: Some("high"),
+                permission_mode: "dontAsk",
+                system_prompt: "Be \"nice\"\nalways",
+                writable_roots: &roots,
+                resume: Some("abc"),
+            },
+            "http://127.0.0.1:8080",
+        );
         assert!(!a.iter().any(|arg| arg.starts_with("model_provider")));
         assert_eq!(&a[..2], ["exec", "resume"]);
         assert!(a.contains(&"sandbox_mode=\"workspace-write\"".to_string()));
@@ -664,14 +714,17 @@ mod tests {
         assert!(!roots_arg.contains("/does/not/exist"));
         assert_eq!(&a[a.len() - 2..], ["abc", "-"]);
 
-        let plan = args(&Invocation {
-            model: "m",
-            effort: None,
-            permission_mode: "plan",
-            system_prompt: "",
-            writable_roots: &[],
-            resume: None,
-        });
+        let plan = args(
+            &Invocation {
+                model: "m",
+                effort: None,
+                permission_mode: "plan",
+                system_prompt: "",
+                writable_roots: &[],
+                resume: None,
+            },
+            "http://127.0.0.1:8080",
+        );
         assert_eq!(plan[1], "--json");
         assert!(plan.contains(&"sandbox_mode=\"read-only\"".to_string()));
         assert!(!plan.iter().any(|x| x.starts_with("sandbox_workspace_write")));

@@ -7,6 +7,7 @@ use crate::{
     codex,
     config::{self, Provider},
     git::{self, git, output},
+    openrouter,
     orchestrator::App,
     runner::{self, Backend, RunSpec},
     store::{self, Item, Layout, Run, Status, write_atomic},
@@ -158,21 +159,29 @@ pub(crate) fn list(app: &App) -> Result<Value> {
     Ok(json!(studies))
 }
 
-fn priced(model: &str) -> Result<()> {
+async fn priced(model: &str, key: Option<&str>) -> Result<()> {
     ensure!(!model.is_empty() && !model.starts_with('-') && !model.contains(char::is_whitespace), "invalid model");
     match config::provider(model) {
         Provider::Antigravity => bail!("agy does not report costs for budgeted studies"),
         Provider::Codex if codex::price(model).is_none() => bail!("no cost estimate for {model}"),
-        _ => Ok(()),
+        Provider::OpenRouter => {
+            let id = config::openrouter_model(model).context("expected a model ID after openrouter:")?;
+            let models = openrouter::models(key)
+                .await
+                .context("reading OpenRouter models (check network access and CLAUDECHAIN_OPENROUTER_URL)")?;
+            ensure!(openrouter::price(id, &models).is_some(), "no cost estimate for {model}");
+        }
+        _ => {}
     }
+    Ok(())
 }
 
 /// Reserve the pipeline and run independently of the browser connection.
-pub(crate) fn start(app: Arc<App>, request: Request) -> Result<Value> {
-    start_with(app, request, Session::serve)
+pub(crate) async fn start(app: Arc<App>, request: Request) -> Result<Value> {
+    start_with(app, request, Session::serve).await
 }
 
-fn start_with<F>(app: Arc<App>, request: Request, launch: impl FnOnce(Session) -> F + Send + 'static) -> Result<Value>
+async fn start_with<F>(app: Arc<App>, request: Request, launch: impl FnOnce(Session) -> F + Send + 'static) -> Result<Value>
 where
     F: Future<Output = Result<runner::RunResult>> + Send + 'static,
 {
@@ -181,7 +190,8 @@ where
         "enter a prompt, 1–100 runs and a positive budget"
     );
     check_effort(&request.effort)?;
-    priced(&request.model)?;
+    let key = app.account.openrouter_key();
+    priced(&request.model, key.as_deref()).await?;
     let item = app.items.lock().unwrap().get(&request.issue).cloned().context("unknown issue")?;
     ensure!(item.status == Status::Done && !item.runs.is_empty(), "choose a completed issue");
     let base = item.base_commit.clone().context("missing starting commit")?;
@@ -712,7 +722,8 @@ User feedback: {}"#, t.prior_selection.unwrap_or(0),self.study.request.runs-t.pr
                 break;
             }
             ensure!(step.max_workers > 0, "disabled step {}", step.id);
-            priced(&step.model)?;
+            let key = self.app.account.openrouter_key();
+            priced(&step.model, key.as_deref()).await?;
             self.phase(format!("Run {n} · {}", step.name))?;
             let run = app.replay_step(&id, step);
             tokio::pin!(run);
@@ -795,7 +806,7 @@ struct Session {
 impl Session {
     async fn serve(self) -> Result<runner::RunResult> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let spec = self.optimizer_spec(&format!("http://{}/mcp", listener.local_addr()?))?;
+        let spec = self.optimizer_spec_async(&format!("http://{}/mcp", listener.local_addr()?)).await?;
         let server = axum::serve(listener, tools::router(self.dir, self.tx)).into_future();
         tokio::select! {
             result=optimizer_session(&self.app,&self.stop,spec)=>result,
@@ -803,23 +814,45 @@ impl Session {
         }
     }
 
+    async fn optimizer_spec_async(&self, url: &str) -> Result<RunSpec> {
+        let models = if config::provider(&self.model) == Provider::OpenRouter {
+            let key = self.app.account.openrouter_key();
+            Some(
+                openrouter::models(key.as_deref())
+                    .await
+                    .context("reading OpenRouter models (check network access and CLAUDECHAIN_OPENROUTER_URL)")?,
+            )
+        } else {
+            None
+        };
+        self.optimizer_spec_with(url, models.as_ref())
+    }
+
+    #[cfg(test)]
     fn optimizer_spec(&self, url: &str) -> Result<RunSpec> {
+        self.optimizer_spec_with(url, None)
+    }
+
+    fn optimizer_spec_with(&self, url: &str, models: Option<&Value>) -> Result<RunSpec> {
         let log = &self.log;
         fs::create_dir_all(log)?;
         fs::create_dir_all(self.dir.join("scratch"))?;
         write_atomic(&log.join("prompt.txt"), self.prompt.as_bytes())?;
         let model = &self.model;
         let mode = if self.vm { "bypassPermissions" } else { "dontAsk" };
-        let (program, args, backend) = match config::provider(model) {
+        let (program, args, backend, env) = match config::provider(model) {
             Provider::Codex => {
-                let mut args = codex::args(&codex::Invocation {
-                    model,
-                    effort: self.effort.as_deref(),
-                    permission_mode: mode,
-                    system_prompt: "Use the study MCP tools for pipeline experiments. Do not publish or contact remotes.",
-                    writable_roots: &[self.dir.join("scratch")],
-                    resume: self.resume.as_deref(),
-                });
+                let mut args = codex::args(
+                    &codex::Invocation {
+                        model,
+                        effort: self.effort.as_deref(),
+                        permission_mode: mode,
+                        system_prompt: "Use the study MCP tools for pipeline experiments. Do not publish or contact remotes.",
+                        writable_roots: &[self.dir.join("scratch")],
+                        resume: self.resume.as_deref(),
+                    },
+                    &self.app.account.llama_url(),
+                );
                 args.pop(); // stdin marker
                 // Authorize only the five local study tools in this non-interactive process.
                 args.extend([
@@ -831,7 +864,48 @@ impl Session {
                     "mcp_servers.study.http_headers={X-ClaudeChain=\"1\"}".into(),
                     "-".into(),
                 ]);
-                (self.app.codex.clone(), args, Backend::Codex(codex::Translator::new(model, mode, codex::price(model))))
+                (
+                    self.app.codex.clone(),
+                    args,
+                    Backend::Codex(codex::Translator::new(model, mode, codex::price(model))),
+                    vec![],
+                )
+            }
+            Provider::OpenRouter => {
+                let id = config::openrouter_model(model).context("expected a model ID after openrouter:")?;
+                let models = models.context("OpenRouter model metadata unavailable")?;
+                let key = self.app.account.openrouter_key().context(
+                    "OpenRouter API key is not set; add it in Settings (gear icon, top right)",
+                )?;
+                let mut args = codex::args(
+                    &codex::Invocation {
+                        model,
+                        effort: self.effort.as_deref(),
+                        permission_mode: mode,
+                        system_prompt: "Use the study MCP tools for pipeline experiments. Do not publish or contact remotes.",
+                        writable_roots: &[self.dir.join("scratch")],
+                        resume: self.resume.as_deref(),
+                    },
+                    &self.app.account.llama_url(),
+                );
+                openrouter::add_catalog(&mut args, id, models, log)?;
+                args.pop(); // stdin marker
+                args.extend([
+                    "-c".into(),
+                    "mcp_servers.study.default_tools_approval_mode=\"approve\"".into(),
+                    "-c".into(),
+                    format!("mcp_servers.study.url=\"{url}\""),
+                    "-c".into(),
+                    "mcp_servers.study.http_headers={X-ClaudeChain=\"1\"}".into(),
+                    "-".into(),
+                ]);
+                let price = openrouter::price(id, models);
+                (
+                    self.app.codex.clone(),
+                    args,
+                    Backend::Codex(codex::Translator::new(model, mode, price)),
+                    vec![(openrouter::KEY_ENV.to_string(), key)],
+                )
             }
             Provider::Claude => {
                 let config = json!({"mcpServers":{"study":{"type":"http","url":url,"headers":{"X-ClaudeChain":"1"}}}});
@@ -862,7 +936,7 @@ impl Session {
                 if let Some(id) = &self.resume {
                     args.extend(["--resume".into(), id.clone()]);
                 }
-                (self.app.claude.clone(), args, Backend::Claude)
+                (self.app.claude.clone(), args, Backend::Claude, vec![])
             }
             _ => bail!("unsupported optimizer"),
         };
@@ -875,6 +949,7 @@ impl Session {
             events_path: log.join("events.jsonl"),
             stderr_path: log.join("stderr.log"),
             pid: Default::default(),
+            env,
         })
     }
 }
@@ -1059,8 +1134,8 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    #[test]
-    fn candidate_constraints() {
+    #[tokio::test]
+    async fn candidate_constraints() {
         let p: config::Pipeline = toml::from_str(include_str!("../defaults/pipeline.toml")).unwrap();
         let mut next = p.clone();
         next.step_mut("implementation").unwrap().model = "different".into();
@@ -1068,7 +1143,7 @@ mod tests {
         assert!(check_candidate(&p, &next, false).is_ok());
         next.step_mut("pull_request").unwrap().require_approval = false;
         assert!(check_candidate(&p, &next, false).is_err());
-        assert!(priced("agy:other").is_err());
+        assert!(priced("agy:other", None).await.is_err());
     }
 
     async fn wait(app: &App, id: &str) -> Study {
@@ -1171,35 +1246,40 @@ printf '{"type":"result","result":"%s","total_cost_usd":0.1,"session_id":"fixtur
         let original = fs::read(app.layout.item_json(&item.id))?;
         // Oversized generated data must never be embedded in the optimizer prompt.
         fs::write(app.layout.worktree(&item.id).join("mesh.vol"), "12345 ".repeat(200_000))?;
-        let launch = |budget| -> Result<String> {
-            Ok(start_with(
-                app.clone(),
-                Request {
-                    issue: item.id.clone(),
-                    model: "claude".into(),
-                    effort: None,
-                    prompt: "Optimize".into(),
-                    budget,
-                    runs: 2,
-                    vm: false,
-                    lock_implementation: true,
-                },
-                fixture_session,
-            )?["id"]
-                .as_str()
-                .unwrap()
-                .into())
+        let launch = |budget| {
+            let app = app.clone();
+            let issue = item.id.clone();
+            async move {
+                Result::<String>::Ok(start_with(
+                    app,
+                    Request {
+                        issue,
+                        model: "claude".into(),
+                        effort: None,
+                        prompt: "Optimize".into(),
+                        budget,
+                        runs: 2,
+                        vm: false,
+                        lock_implementation: true,
+                    },
+                    fixture_session,
+                )
+                .await?["id"]
+                    .as_str()
+                    .unwrap()
+                    .into())
+            }
         };
-        let stopped = launch(5.)?;
+        let stopped = launch(5.).await?;
         action(&app, &stopped, "stop").await?;
         assert_eq!(wait(&app, &stopped).await.status, "cancelled");
         assert!(!root(&app).join(&stopped).join("optimizer").exists());
-        let limited = launch(0.05)?;
+        let limited = launch(0.05).await?;
         let failed = wait(&app, &limited).await;
         assert!(failed.phase.contains("Budget reached"), "{}", failed.phase);
         assert_eq!(failed.spent, 0.1);
-        let id = launch(5.)?;
-        assert!(launch(5.).is_err());
+        let id = launch(5.).await?;
+        assert!(launch(5.).await.is_err());
         let study = wait(&app, &id).await;
         assert_eq!(study.status, "completed", "{}", study.phase);
         assert_eq!(study.selected, Some(2));
@@ -1267,13 +1347,13 @@ printf '{"type":"result","result":"%s","total_cost_usd":0.1,"session_id":"fixtur
         assert!(!repo.join("answer").exists());
         assert!(action(&app, &id, "accept").await.is_err());
         // The original issue predates both the environment bundle and AGENTS.md.
-        let again = launch(5.)?;
+        let again = launch(5.).await?;
         assert_eq!(wait(&app, &again).await.status, "completed");
         action(&app, &again, "accept").await?;
         assert_eq!(app.pipeline().max_iterations, 3);
         assert!(repo.join("AGENTS.md").exists());
         // Simulate a pre-upgrade server interruption with only a checkout and log.
-        let interrupted = launch(5.)?;
+        let interrupted = launch(5.).await?;
         let mut saved = wait(&app, &interrupted).await;
         let dir = root(&app).join(&interrupted);
         saved.status = "running".into();
@@ -1300,7 +1380,7 @@ printf '{"type":"result","result":"%s","total_cost_usd":0.1,"session_id":"fixtur
         let recovered = wait(&app, &interrupted).await;
         assert_eq!(recovered.report, "recovered", "{}", recovered.phase);
         assert_eq!(recovered.status, "completed");
-        let rejected = launch(5.)?;
+        let rejected = launch(5.).await?;
         assert_eq!(wait(&app, &rejected).await.status, "completed");
         action(&app, &rejected, "reject").await?;
         assert!(action(&app, &rejected, "accept").await.is_err());

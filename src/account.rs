@@ -1,7 +1,8 @@
 //! State that belongs to the user rather than to one repository: recently
 //! opened repositories, the latest plan usage reported by Claude Code and by
-//! Codex, and the threshold above which no new agent runs are started. Stored in
-//! `~/.config/claudechain/state.json`.
+//! Codex, the OpenRouter API key, and the threshold above which no new agent
+//! runs are started. Stored in `~/.config/claudechain/state.json` with
+//! owner-only permissions because it can hold the API key.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -10,7 +11,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::store::write_atomic;
+use crate::store::write_atomic_private;
 
 const MAX_RECENT: usize = 10;
 
@@ -47,6 +48,14 @@ struct Saved {
     /// `unifiedWindows` shape as `limits`.
     #[serde(default)]
     codex_limits: Option<Limits>,
+    /// OpenRouter API key entered from the settings gear. Kept out of pipeline
+    /// files and bundles; never sent back to the browser.
+    #[serde(default)]
+    openrouter_api_key: Option<String>,
+    /// llama.cpp server URL entered from the settings gear. Kept out of
+    /// pipeline files and bundles.
+    #[serde(default)]
+    llama_url: Option<String>,
 }
 
 #[cfg_attr(test, derive(Default))]
@@ -85,7 +94,7 @@ impl Account {
     fn save(saved: &Saved) {
         let Some(path) = state_file() else { return };
         let json = serde_json::to_vec_pretty(saved).unwrap_or_default();
-        if let Err(e) = write_atomic(&path, &json) {
+        if let Err(e) = write_atomic_private(&path, &json) {
             tracing::warn!("saving {}: {e:#}", path.display());
         }
     }
@@ -155,6 +164,65 @@ impl Account {
     pub fn set_pause_above(&self, value: Option<f64>) {
         let mut saved = self.saved.lock().unwrap();
         saved.pause_above = value.filter(|v| *v > 0.0);
+        Self::save(&saved);
+    }
+
+    /// The stored OpenRouter key, falling back to `OPENROUTER_API_KEY` from the
+    /// server environment when no key was entered in the UI.
+    pub fn openrouter_key(&self) -> Option<String> {
+        let stored = self.saved.lock().unwrap().openrouter_api_key.clone();
+        stored
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+            .or_else(|| {
+                std::env::var("OPENROUTER_API_KEY")
+                    .ok()
+                    .map(|k| k.trim().to_string())
+                    .filter(|k| !k.is_empty())
+            })
+    }
+
+    pub fn openrouter_configured(&self) -> bool {
+        self.openrouter_key().is_some()
+    }
+
+    /// Sets or clears the stored OpenRouter key (an empty value clears it).
+    pub fn set_openrouter_key(&self, key: Option<&str>) {
+        let mut saved = self.saved.lock().unwrap();
+        saved.openrouter_api_key =
+            key.map(str::trim).filter(|k| !k.is_empty()).map(String::from);
+        Self::save(&saved);
+    }
+
+    /// The llama.cpp server URL from settings, falling back to
+    /// `CLAUDECHAIN_LLAMA_URL`, then `http://127.0.0.1:8080`.
+    pub fn llama_url(&self) -> String {
+        let stored = self.saved.lock().unwrap().llama_url.clone();
+        stored
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .or_else(|| {
+                std::env::var("CLAUDECHAIN_LLAMA_URL")
+                    .ok()
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| !u.is_empty())
+            })
+            .unwrap_or_else(|| "http://127.0.0.1:8080".into())
+    }
+
+    pub fn llama_url_configured(&self) -> bool {
+        let stored = self.saved.lock().unwrap().llama_url.clone();
+        stored.is_some_and(|u| !u.trim().is_empty())
+            || std::env::var("CLAUDECHAIN_LLAMA_URL").is_ok_and(|u| !u.trim().is_empty())
+    }
+
+    /// Sets or clears the stored llama.cpp server URL (empty clears to default).
+    pub fn set_llama_url(&self, url: Option<&str>) {
+        let mut saved = self.saved.lock().unwrap();
+        saved.llama_url = url
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(String::from);
         Self::save(&saved);
     }
 

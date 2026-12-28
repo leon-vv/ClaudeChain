@@ -5,6 +5,7 @@ mod config;
 mod generate;
 mod git;
 mod mcp;
+mod openrouter;
 mod orchestrator;
 mod optimization;
 mod reaper;
@@ -21,7 +22,7 @@ use clap::Parser;
 
 use crate::workspace::Workspace;
 
-/// Web UI that runs GitHub issues through a pipeline of Claude (and Codex or Antigravity) agents.
+/// Web UI that runs GitHub issues through a pipeline of Claude (and Codex, OpenRouter or Antigravity) agents.
 #[derive(Parser)]
 #[command(version)]
 struct Args {

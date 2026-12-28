@@ -77,13 +77,74 @@ impl IntoResponse for ApiError {
 type ApiResult<T> = Result<T, ApiError>;
 
 // Fetch on the server so remote browsers need neither Tailscale nor CORS access.
-async fn llama_models() -> ApiResult<Json<Vec<String>>> {
-    let result = crate::codex::llama_models().await.as_ref().and_then(llama_ids);
+async fn llama_models(State(ws): State<Ws>) -> ApiResult<Json<Vec<String>>> {
+    let url = ws.account.llama_url();
+    let result = crate::codex::llama_models(&url).await.as_ref().and_then(llama_ids);
     match result {
         Some(ids) => Ok(Json(ids)),
-        None if std::env::var_os("CLAUDECHAIN_LLAMA_URL").is_none() => Ok(Json(vec![])),
-        None => Err(anyhow::anyhow!("Could not list llama.cpp models. Check CLAUDECHAIN_LLAMA_URL and curl.").into()),
+        None if !ws.account.llama_url_configured() => Ok(Json(vec![])),
+        None => Err(anyhow::anyhow!(
+            "Could not list llama.cpp models. Check the llama.cpp server URL in Settings and curl."
+        )
+        .into()),
     }
+}
+
+#[derive(Deserialize)]
+struct LlamaUrl {
+    url: String,
+}
+
+async fn put_llama_url(State(ws): State<Ws>, Json(l): Json<LlamaUrl>) -> ApiResult<Json<Value>> {
+    let raw = l.url.trim();
+    if raw.chars().any(char::is_whitespace) {
+        return Err(anyhow::anyhow!("llama.cpp server URL must not contain spaces or newlines").into());
+    }
+    let url = if raw.is_empty() {
+        String::new()
+    } else if raw.contains("://") {
+        if !raw.starts_with("http://") && !raw.starts_with("https://") {
+            return Err(anyhow::anyhow!("llama.cpp server URL must start with http:// or https://").into());
+        }
+        raw.to_string()
+    } else {
+        format!("http://{raw}")
+    };
+    ws.account.set_llama_url(Some(&url));
+    let account = orchestrator::account_json(&ws.account);
+    let _ = ws.events.send(orchestrator::Envelope::global(orchestrator::UiEvent::Limits { account: account.clone() }));
+    Ok(Json(account))
+}
+
+// Discovered models are only offered in pickers; they are not added to the
+// saved pipeline model list.
+async fn openrouter_models(State(ws): State<Ws>) -> ApiResult<Json<Vec<String>>> {
+    let key = ws.account.openrouter_key();
+    let result = crate::openrouter::models(key.as_deref()).await;
+    match result.as_ref().and_then(crate::openrouter::ids) {
+        Some(ids) => Ok(Json(ids)),
+        None if key.is_none() && std::env::var_os("CLAUDECHAIN_OPENROUTER_URL").is_none() => Ok(Json(vec![])),
+        None => Err(anyhow::anyhow!(
+            "Could not list OpenRouter models. Check network access, the API key and CLAUDECHAIN_OPENROUTER_URL."
+        )
+        .into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct OpenRouterKey {
+    api_key: String,
+}
+
+async fn put_openrouter_key(State(ws): State<Ws>, Json(k): Json<OpenRouterKey>) -> ApiResult<Json<Value>> {
+    let key = k.api_key.trim();
+    if key.chars().any(char::is_whitespace) {
+        return Err(anyhow::anyhow!("OpenRouter API key must not contain spaces or newlines").into());
+    }
+    ws.account.set_openrouter_key(Some(key));
+    let account = orchestrator::account_json(&ws.account);
+    let _ = ws.events.send(orchestrator::Envelope::global(orchestrator::UiEvent::Limits { account: account.clone() }));
+    Ok(Json(account))
 }
 
 fn llama_ids(response: &Value) -> Option<Vec<String>> {
@@ -106,6 +167,9 @@ pub fn router(ws: Ws, allowed_hosts: Vec<String>) -> Router {
         .route("/api/optimizations/{id}/{action}", post(study_action))
         .route("/api/state", get(state))
         .route("/api/llama/models", get(llama_models))
+        .route("/api/openrouter/models", get(openrouter_models))
+        .route("/api/settings/openrouter", put(put_openrouter_key))
+        .route("/api/settings/llama", put(put_llama_url))
         .route("/api/events", get(events))
         .route("/api/workspace", post(open_workspace))
         .route("/api/pipelines", post(add_pipeline))
@@ -168,7 +232,7 @@ async fn studies(Cur(app): Cur) -> ApiResult<Json<Value>> {
 }
 
 async fn start_study(Cur(app): Cur, Json(request): Json<crate::optimization::Request>) -> ApiResult<Json<Value>> {
-    Ok(Json(crate::optimization::start(app, request)?))
+    Ok(Json(crate::optimization::start(app, request).await?))
 }
 
 async fn continue_study(Cur(app): Cur, Path(id): Path<String>, Json(r): Json<crate::optimization::FollowUp>) -> ApiResult<Json<Value>> {
@@ -493,6 +557,16 @@ mod tests {
         let response = json!({"data": [{"id":"org/Qwen:Q4"}, {}, {"id":" "}, {"id":"-x"}, {"id":"second"}]});
         assert_eq!(llama_ids(&response).unwrap(), ["llama:org/Qwen:Q4", "llama:second"]);
         assert_eq!(llama_ids(&json!({"error":"offline"})), None);
+    }
+
+    #[test]
+    fn openrouter_discovery_preserves_server_ids() {
+        let response = json!({"data": [{"id":"anthropic/claude-sonnet-4"}, {}, {"id":" "}, {"id":"-x"}, {"id":"bad id"}]});
+        assert_eq!(
+            crate::openrouter::ids(&response).unwrap(),
+            ["openrouter:anthropic/claude-sonnet-4"]
+        );
+        assert_eq!(crate::openrouter::ids(&json!({"error":"offline"})), None);
     }
 
     fn step() -> config::Step {

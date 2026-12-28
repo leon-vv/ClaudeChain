@@ -28,6 +28,10 @@ pub struct RunSpec {
     pub pid: Arc<AtomicU32>,
     /// Which CLI runs, and how its stdin and stdout are spoken.
     pub backend: Backend,
+    /// Extra environment variables for this run only (for example an API key
+    /// read from account settings). Never put secrets in `args`: the command
+    /// line is recorded in input.json.
+    pub env: Vec<(String, String)>,
 }
 
 /// The agent CLI of a run.
@@ -102,6 +106,7 @@ pub(crate) fn scrub_env(cmd: &mut Command) {
         if k.starts_with("ANTHROPIC_")
             || k == "CLAUDECODE"
             || k.starts_with("CLAUDE_CODE_")
+            || k.starts_with("OPENROUTER_")
             || matches!(&*k, "OPENAI_API_KEY" | "OPENAI_BASE_URL" | "CODEX_API_KEY" | "GEMINI_API_KEY" | "GOOGLE_API_KEY")
             || from_cargo_run(&k)
         {
@@ -159,6 +164,9 @@ pub async fn run(
         .stderr(Stdio::from(stderr_file))
         .kill_on_drop(true);
     scrub_env(&mut cmd);
+    for (key, value) in &spec.env {
+        cmd.env(key, value);
+    }
     let marker = reaper::new_marker();
     cmd.env(reaper::MARKER_VAR, &marker);
     // If ClaudeChain dies (even by SIGKILL), take the agent down with it.

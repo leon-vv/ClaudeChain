@@ -69,6 +69,8 @@ into short, focused runs, which lowers cost and keeps quality predictable:
     `codex`).
   - The Antigravity CLI `agy`, for steps that use Gemini models (`gemini-*`)
     or any model written as `agy:<model>`.
+  - For OpenRouter models (`openrouter:<model ID>`), the Codex CLI plus an
+    OpenRouter API key entered from the settings gear (top right).
 
 Costs shown in the UI are API-equivalent estimates, not actual charges.
 
@@ -130,19 +132,17 @@ Codex runs differ from Claude runs in a few ways:
 
 Use a recent llama-server with streaming Responses API support and a model
 configured for tool calling. Install the Codex CLI on the ClaudeChain machine.
-Set the server address when starting ClaudeChain (default `http://127.0.0.1:8080`).
-
-```sh
-export CLAUDECHAIN_LLAMA_URL=http://spark:8080
-curl "$CLAUDECHAIN_LLAMA_URL/v1/models"
-cargo run --release
-```
+Set the server address from the settings gear in the top right (default
+`http://127.0.0.1:8080`); a bare host:port gets `http://` added. The
+`CLAUDECHAIN_LLAMA_URL` environment variable is used as a fallback when no
+address is saved in settings.
 
 On page load, ClaudeChain uses `curl` to discover models from `/v1/models`.
 Select a `llama:<model ID>` entry on the board or in the pipeline editor.
-Reload the page after switching models on the server. Discovery leaves the saved
-model list unchanged. You can also add IDs manually, for example `llama:org/Qwen:Q4`. Start with one worker and default effort.
-The endpoint can include `/v1` and stays outside exported pipelines.
+Reload the page after changing the server address or switching models on the
+server. Discovery leaves the saved model list unchanged. You can also add IDs
+manually, for example `llama:org/Qwen:Q4`. Start with one worker and default
+effort. The endpoint can include `/v1` and stays outside exported pipelines.
 
 For each llama.cpp run, ClaudeChain writes `model_catalog.json` in the run
 directory and passes it to Codex. The catalog uses the model ID and, when
@@ -154,6 +154,30 @@ steps. Prompts, repository context and tool output go to the configured server.
 Use a trusted private connection. This setup expects a server without API key
 authentication. Local runs have no price estimate and cannot be used for
 budgeted optimization.
+
+### OpenRouter models
+
+ClaudeChain can run any model offered by [OpenRouter](https://openrouter.ai)
+through the Codex CLI's custom provider support. Open the settings gear in the
+top right and paste an OpenRouter API key; it is stored only on this
+machine in `~/.config/claudechain/state.json` (owner-only permissions), is
+never included in pipeline files or exports, and is not sent back to the
+browser. As a fallback, the server's `OPENROUTER_API_KEY` environment variable
+is used when no key is saved.
+
+On page load, ClaudeChain uses `curl` to discover models from
+`https://openrouter.ai/api/v1/models`. Select an `openrouter:<model ID>` entry
+on the board or in the pipeline editor, or add one manually (for example
+`openrouter:anthropic/claude-sonnet-4`). Discovery leaves the saved model list
+unchanged. Set `CLAUDECHAIN_OPENROUTER_URL` to use a proxy or custom
+OpenAI-compatible endpoint; it stays outside exported pipelines.
+
+OpenRouter runs use Codex's sandbox, resume behavior, item folder access and
+deferred mid-run messages, and write a per-run `model_catalog.json` from
+OpenRouter's model metadata. The API key is passed to the Codex process only and
+is excluded from the agent's shell environment. Costs are estimated from
+OpenRouter's per-token prices; models without pricing show no cost and cannot be
+used for budgeted optimization. Pipeline generation still uses Claude.
 
 ### Gemini models (Antigravity)
 
